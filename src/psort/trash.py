@@ -123,6 +123,6 @@ def forget_missing(conn: sqlite3.Connection, sha: str) -> None:
         "VALUES (?,?,?,?,?,NULL,1)", (sha, row["name"], row["ext"], row["taken_at"], json.dumps(dict(row))),
     )
     conn.execute("DELETE FROM photos WHERE sha256 = ?", (sha,))
-    for table in ("faces", "favorites", "tray"):
+    for table in ("faces", "favorites", "tray", "photo_suggestions"):
         conn.execute(f"DELETE FROM {table} WHERE sha256 = ?", (sha,))
     conn.commit()

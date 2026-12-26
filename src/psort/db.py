@@ -19,8 +19,12 @@ CREATE TABLE IF NOT EXISTS photos (
     exposure       REAL NOT NULL,
     faces          INTEGER,                -- NULL when face detection unavailable
     face_sharpness REAL,
+    subject_sharpness REAL,                -- sharpness in important face/subject regions
+    composition    REAL,                   -- framing, face margins and placement (0..1)
+    face_quality   REAL,                   -- weakest detected face, combining confidence and focus
     moment_id      TEXT,                   -- sha256 of the moment's earliest photo
     score          REAL,
+    score_reasons  TEXT,                   -- plain-language explanation of the automatic ranking
     is_best        INTEGER NOT NULL DEFAULT 0,
     close_call     INTEGER NOT NULL DEFAULT 0,  -- runner-up nearly as good: worth a look
     duplicate_of   TEXT,                   -- visual copy of this sha256 (same picture saved twice)
@@ -118,6 +122,7 @@ CREATE TABLE IF NOT EXISTS faces (
     person_id     INTEGER REFERENCES people(id),
     label_source  TEXT,                    -- user | auto
     similarity    REAL,                    -- for auto labels
+    sharpness     REAL,                    -- Laplacian sharpness of this face crop
     cluster       INTEGER,                 -- unnamed-face group: smallest face id in the group
     ignored       INTEGER NOT NULL DEFAULT 0  -- "not a person to identify" (e.g. a stranger): never grouped or shown again
 );
@@ -232,6 +237,22 @@ CREATE TABLE IF NOT EXISTS library_pins (
     pinned_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Review-only recommendations. Nothing here changes favorites, top picks, highlights, publishing
+-- or day thumbnails until the user accepts it.
+CREATE TABLE IF NOT EXISTS photo_suggestions (
+    sha256       TEXT NOT NULL REFERENCES photos(sha256),
+    kind         TEXT NOT NULL CHECK (kind IN ('day', 'favorite', 'top')),
+    confidence   REAL NOT NULL,
+    reasons      TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'dismissed')),
+    model_version INTEGER NOT NULL DEFAULT 1,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    reviewed_at  TEXT,
+    PRIMARY KEY (sha256, kind)
+);
+CREATE INDEX IF NOT EXISTS photo_suggestions_pending
+    ON photo_suggestions(status, kind, confidence);
+
 -- Unreadable images psort tried to recover by re-saving the part it could read (recover.py).
 CREATE TABLE IF NOT EXISTS recoveries (
     source_path  TEXT PRIMARY KEY,         -- sources.path of the damaged original
@@ -254,8 +275,13 @@ _ADDED_COLUMNS = [
     ("photos", "faces_scanned", "INTEGER NOT NULL DEFAULT 0"),
     ("photos", "duplicate_of", "TEXT"),
     ("photos", "private", "INTEGER NOT NULL DEFAULT 0"),  # kept off the blog and the browse page
+    ("photos", "subject_sharpness", "REAL"),
+    ("photos", "composition", "REAL"),
+    ("photos", "face_quality", "REAL"),
+    ("photos", "score_reasons", "TEXT"),
     ("tray", "position", "INTEGER NOT NULL DEFAULT 0"),
     ("faces", "ignored", "INTEGER NOT NULL DEFAULT 0"),
+    ("faces", "sharpness", "REAL"),
     ("favorites", "top", "INTEGER NOT NULL DEFAULT 0"),  # a top pick is always a favorite too
     ("reviewed", "photos_sig", "TEXT"),
     ("reviewed", "moments_sig", "TEXT"),

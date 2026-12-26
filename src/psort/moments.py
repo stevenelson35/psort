@@ -2,13 +2,16 @@
 (DESIGN.md §5.2–5.3)."""
 
 import sqlite3
+from collections import defaultdict
 from datetime import datetime
 from itertools import groupby
+from statistics import median
 
 import imagehash
 
 from .config import Config
 from .dates import NO_TIME, sql_in
+from .imaging import face_framing
 
 
 def cluster(cfg: Config, conn: sqlite3.Connection) -> int:
@@ -18,10 +21,10 @@ def cluster(cfg: Config, conn: sqlite3.Connection) -> int:
     ).fetchall()
 
     moments: list[list[sqlite3.Row]] = []
-    # Photos without a real capture time (file mtime, folder date) share made-up timestamps, so
-    # never group them into bursts.
-    moments.extend([r] for r in rows if r["date_source"] in NO_TIME)
     dated = [r for r in rows if r["date_source"] not in NO_TIME]
+    uncertain = [r for r in rows if r["date_source"] in ("mtime", "folder-month")]
+    day_only = [r for r in rows if r["date_source"] in ("folder", "user-day")]
+    moments.extend([r] for r in uncertain)
 
     hashes = {r["sha256"]: imagehash.hex_to_hash(r["phash"]) for r in dated}
     for _, camera_rows in groupby(dated, key=lambda r: r["camera"] or ""):
@@ -35,6 +38,7 @@ def cluster(cfg: Config, conn: sqlite3.Connection) -> int:
                 current = [row]
         if current:
             moments.append(current)
+    moments.extend(_cluster_day_only(cfg, day_only))
 
     for members in moments:
         moment_id = members[0]["sha256"]  # earliest photo: stable as later batches arrive
@@ -147,8 +151,51 @@ def _joins(cfg: Config, row, current, hashes) -> bool:
     gap = datetime.fromisoformat(row["taken_at"]) - datetime.fromisoformat(current[-1]["taken_at"])
     if gap.total_seconds() > cfg.burst_gap_seconds:
         return False
-    h = hashes[row["sha256"]]
-    return min(h - hashes[m["sha256"]] for m in current) <= cfg.phash_threshold
+    distances = sorted(hashes[row["sha256"]] - hashes[m["sha256"]] for m in current)
+    # Requiring the median member to agree prevents a long A~B~C chain where A and C are really
+    # different scenes. The nearest member still permits slight drift within one burst.
+    return distances[0] <= cfg.phash_threshold and median(distances) <= cfg.phash_threshold
+
+
+def _phash_buckets(value: imagehash.ImageHash) -> tuple[bytes, ...]:
+    """Hash chunks that form a pigeonhole index for near matches.
+
+    Eleven non-overlapping chunks cover 64 bits. With at most ten differing bits, two matching
+    hashes must have at least one identical chunk, so every threshold match remains discoverable.
+    """
+    raw = value.hash.tobytes()
+    return tuple(raw[i * 6 : i * 6 + 6] for i in range(11))
+
+
+def _cluster_day_only(cfg: Config, rows: list[sqlite3.Row]) -> list[list[sqlite3.Row]]:
+    """Conservatively group visually identical folder/user-dated photos within one day."""
+    grouped: dict[tuple[str, str], list[sqlite3.Row]] = defaultdict(list)
+    for row in rows:
+        grouped[(row["taken_at"][:10], row["camera"] or "")].append(row)
+    result: list[list[sqlite3.Row]] = []
+    for members in grouped.values():
+        index: dict[bytes, set[int]] = defaultdict(set)
+        clusters: list[list[sqlite3.Row]] = []
+        hashes = {r["sha256"]: imagehash.hex_to_hash(r["phash"]) for r in members}
+        for row in sorted(members, key=lambda r: (r["phash"], r["sha256"])):
+            candidates = set()
+            for bucket in _phash_buckets(hashes[row["sha256"]]):
+                candidates.update(index.get(bucket, ()))
+            match = None
+            best_distance = cfg.phash_threshold + 1
+            for number in candidates:
+                distances = [hashes[row["sha256"]] - hashes[m["sha256"]] for m in clusters[number]]
+                distance = median(distances)
+                if min(distances) <= cfg.phash_threshold and distance < best_distance:
+                    match, best_distance = number, distance
+            if match is None or best_distance > cfg.phash_threshold:
+                match = len(clusters)
+                clusters.append([])
+            clusters[match].append(row)
+            for bucket in _phash_buckets(hashes[row["sha256"]]):
+                index[bucket].add(match)
+        result.extend(clusters)
+    return result
 
 
 def score(cfg: Config, conn: sqlite3.Connection, moments: set[str] | None = None) -> None:
@@ -163,6 +210,21 @@ def score(cfg: Config, conn: sqlite3.Connection, moments: set[str] | None = None
            ORDER BY p.moment_id, p.taken_at, p.sha256""",
         params,
     ).fetchall()
+    face_people: dict[str, set[int]] = defaultdict(set)
+    face_boxes: dict[str, list[tuple[float, float, float, float]]] = defaultdict(list)
+    face_details: dict[str, list[tuple[float, float | None]]] = defaultdict(list)
+    face_where, face_params = _in_moments(moments, "p.moment_id")
+    for r in conn.execute(
+        f"""SELECT f.sha256, f.x, f.y, f.w, f.h, f.confidence, f.sharpness, f.person_id
+            FROM faces f JOIN photos p ON p.sha256 = f.sha256
+            WHERE {face_where} AND f.ignored = 0""",
+        face_params,
+    ):
+        face_boxes[r["sha256"]].append((r["x"], r["y"], r["w"], r["h"]))
+        face_details[r["sha256"]].append((r["confidence"], r["sharpness"]))
+        if r["person_id"] is not None:
+            face_people[r["sha256"]].add(r["person_id"])
+    updates = []
     for _, group in groupby(rows, key=lambda r: r["moment_id"]):
         everyone = list(group)
         everyone_shas = {m["sha256"] for m in everyone}
@@ -172,15 +234,40 @@ def score(cfg: Config, conn: sqlite3.Connection, moments: set[str] | None = None
         max_faces = max(m["faces"] or 0 for m in members)
         max_face_sharp = max(m["face_sharpness"] or 0.0 for m in members)
         max_pixels = max((m["width"] or 0) * (m["height"] or 0) for m in members) or 1
+        def subject_sharpness(m):
+            if m["subject_sharpness"] is not None:
+                return m["subject_sharpness"]
+            values = [s for _, s in face_details.get(m["sha256"], ()) if s is not None]
+            if values:
+                return min(values)
+            return m["face_sharpness"] if m["face_sharpness"] is not None else m["sharpness"]
+
+        def composition(m):
+            return m["composition"] if m["composition"] is not None else face_framing(face_boxes.get(m["sha256"], []))
+
+        for m in everyone:
+            confidences = [c for c, _ in face_details.get(m["sha256"], ()) if c is not None]
+            face_quality = m["face_quality"] if m["face_quality"] is not None else (
+                min(confidences) if confidences else None
+            )
+            updates.append((subject_sharpness(m), composition(m), face_quality, m["sha256"]))
+
+        max_subject_sharp = max(subject_sharpness(m) for m in members) or 1.0
+        important_people = set().union(*(face_people.get(m["sha256"], set()) for m in everyone))
 
         scores = {}
         for m in members:
             s = w.sharpness * m["sharpness"] / max_sharp + w.exposure * m["exposure"]
             if max_faces:
-                s += w.faces * (m["faces"] or 0) / max_faces
+                count_score = (m["faces"] or 0) / max_faces
+                coverage = (len(face_people.get(m["sha256"], set()) & important_people) / len(important_people)
+                            if important_people else count_score)
+                s += w.faces * (0.4 * count_score + 0.6 * coverage)
             if max_face_sharp:
                 s += w.face_sharpness * (m["face_sharpness"] or 0.0) / max_face_sharp
             s += w.resolution * ((m["width"] or 0) * (m["height"] or 0)) / max_pixels
+            s += w.subject_sharpness * subject_sharpness(m) / max_subject_sharp
+            s += w.composition * composition(m)
             scores[m["sha256"]] = s
 
         # A pick of a copy counts as a pick of the copy it duplicates. If that pointer is stale
@@ -207,9 +294,33 @@ def score(cfg: Config, conn: sqlite3.Connection, moments: set[str] | None = None
         ranked = sorted(scores.values(), reverse=True)
         settled = bool(user_picks or favorite_members)
         close = not settled and len(ranked) > 1 and ranked[0] - ranked[1] <= cfg.close_call_margin * ranked[0]
+        def reasons(m) -> str:
+            parts = []
+            if m["sha256"] == best:
+                if m["user_best"]:
+                    parts.append("you selected this as best")
+                elif m["is_favorite"]:
+                    parts.append("favorite selected as representative")
+                else:
+                    parts.append("automatic best for this moment")
+            if subject_sharpness(m) >= 0.95 * max_subject_sharp:
+                parts.append("subject is in focus")
+            if composition(m) >= 0.8:
+                parts.append("faces are safely framed")
+            if face_people.get(m["sha256"]) and important_people and (
+                len(face_people[m["sha256"]] & important_people) == len(important_people)
+            ):
+                parts.append("includes all identified people in the moment")
+            if (m["exposure"] or 0) >= 0.85:
+                parts.append("well exposed")
+            return "; ".join(parts)
         conn.executemany(
-            "UPDATE photos SET score = ?, is_best = ?, close_call = ? WHERE sha256 = ?",
-            [(scores.get(m["sha256"]), int(m["sha256"] == best), int(close and not m["duplicate_of"]), m["sha256"])
-             for m in everyone],
+            "UPDATE photos SET score = ?, is_best = ?, close_call = ?, score_reasons = ? WHERE sha256 = ?",
+            [(scores.get(m["sha256"]), int(m["sha256"] == best), int(close and not m["duplicate_of"]),
+              reasons(m), m["sha256"]) for m in everyone],
         )
+    conn.executemany(
+        "UPDATE photos SET subject_sharpness = ?, composition = ?, face_quality = ? WHERE sha256 = ?",
+        updates,
+    )
     conn.commit()

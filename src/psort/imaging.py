@@ -66,6 +66,9 @@ class Analysis:
     exposure: float
     faces: int | None
     face_sharpness: float | None
+    subject_sharpness: float
+    composition: float
+    face_quality: float | None
 
 
 class FaceDetector:
@@ -98,6 +101,51 @@ def exposure_quality(gray: np.ndarray) -> float:
 
 def _sharpness(gray: np.ndarray) -> float:
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
+def face_framing(boxes: list[tuple[float, float, float, float]]) -> float:
+    """Framing quality from normalized face boxes (x, y, width, height)."""
+    framing = []
+    thirds = (1 / 3, 2 / 3)
+    for x, y, fw, fh in boxes:
+        cx, cy = x + fw / 2, y + fh / 2
+        left, top, right, bottom = x, y, x + fw, y + fh
+        margin = max(0.0, min(left, top, 1 - right, 1 - bottom))
+        edge = min(1.0, margin / 0.04)
+        size = min(fw, fh)
+        size_score = max(0.0, min(1.0, (size - 0.015) / 0.045)) * max(
+            0.0, min(1.0, (0.55 - size) / 0.3)
+        )
+        placement = 1 - min(min(abs(cx - t), abs(cy - t)) for t in thirds)
+        framing.append(0.45 * edge + 0.25 * size_score + 0.3 * placement)
+    return float(np.mean(framing)) if framing else 0.5
+
+
+def _face_metrics(gray: np.ndarray, rows: np.ndarray) -> tuple[float, float, float]:
+    """Quality and framing signals for every detected face.
+
+    YuNet returns eye, nose and mouth landmarks, but not reliable expressions or eye openness.
+    Those are intentionally left out rather than pretending that landmark positions are labels.
+    """
+    height, width = gray.shape
+    sharpness = []
+    confidences = []
+    boxes = []
+    for row in rows:
+        x, y, fw, fh = (float(v) for v in row[:4])
+        x0, y0 = max(int(x), 0), max(int(y), 0)
+        crop = gray[y0 : min(int(y + fh), height), x0 : min(int(x + fw), width)]
+        if crop.size:
+            sharpness.append(_sharpness(crop))
+        confidences.append(float(row[14]))
+        boxes.append((x / width, y / height, fw / width, fh / height))
+    if not sharpness:
+        return 0.0, 0.5, 0.0
+    face_focus = min(sharpness)
+    quality = (min(confidences) if confidences else 0.0) * min(
+        1.0, face_focus / max(float(np.mean(sharpness)), 1.0)
+    )
+    return face_focus, face_framing(boxes), quality
 
 
 _ORIENTATION_TRANSPOSE = {
@@ -158,12 +206,20 @@ def analyze(path: Path, faces: FaceDetector | None = None) -> Analysis:
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
 
     face_count = face_sharpness = None
+    subject_sharpness = _sharpness(gray)
+    composition = 0.5
+    face_quality = None
     if faces is not None:
-        boxes = faces.detect(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+        rows = faces.detect_rows(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+        boxes = [tuple(int(v) for v in row[:4]) for row in rows]
         face_count = len(boxes)
-        crops = [gray[max(y, 0) : y + h, max(x, 0) : x + w] for x, y, w, h in boxes]
+        crops = [gray[max(y, 0) : max(y, 0) + h, max(x, 0) : max(x, 0) + w] for x, y, w, h in boxes]
         crops = [c for c in crops if c.size > 0]
         face_sharpness = float(np.mean([_sharpness(c) for c in crops])) if crops else 0.0
+        face_focus, composition, confidence = _face_metrics(gray, rows)
+        if rows.size:
+            subject_sharpness = face_focus
+            face_quality = confidence
 
     return Analysis(
         exif_datetime=exif_ifd.get(_TAG_DATETIME_ORIGINAL) or exif.get(_TAG_DATETIME),
@@ -176,4 +232,7 @@ def analyze(path: Path, faces: FaceDetector | None = None) -> Analysis:
         exposure=exposure_quality(gray),
         faces=face_count,
         face_sharpness=face_sharpness,
+        subject_sharpness=subject_sharpness,
+        composition=composition,
+        face_quality=face_quality,
     )

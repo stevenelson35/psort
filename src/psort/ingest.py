@@ -393,7 +393,7 @@ def forget_content(cfg: Config, conn: sqlite3.Connection, sha: str) -> bool:
         conn.execute(f"DELETE FROM {table} WHERE sha256 = ?", (sha,))
         removed = True
     if removed:
-        for table in ("faces", "favorites", "tray", "tags"):
+        for table in ("faces", "favorites", "tray", "tags", "photo_suggestions"):
             conn.execute(f"DELETE FROM {table} WHERE sha256 = ?", (sha,))
         conn.commit()
     return removed
@@ -423,10 +423,12 @@ def _remove_empty(path: Path, root: Path) -> None:
 def add_photo(conn, sha: str, ext: str, a, taken: datetime, source: str, screenshot: bool) -> None:
     conn.execute(
         """INSERT INTO photos (sha256, ext, taken_at, tz_offset, date_source, camera, width, height,
-               is_screenshot, phash, sharpness, exposure, faces, face_sharpness)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               is_screenshot, phash, sharpness, exposure, faces, face_sharpness, subject_sharpness,
+               composition, face_quality)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (sha, normalize_ext(ext), taken.isoformat(), a.exif_offset, source, a.camera, a.width,
-         a.height, int(screenshot), a.phash, a.sharpness, a.exposure, a.faces, a.face_sharpness),
+         a.height, int(screenshot), a.phash, a.sharpness, a.exposure, a.faces, a.face_sharpness,
+         a.subject_sharpness, a.composition, a.face_quality),
     )
 
 
@@ -496,10 +498,12 @@ def _ingest_rich(cfg, conn, path, rel, st, sibling_names: dict[str, str], detect
         taken, source = _taken_at(path, rel, a.exif_datetime, st.st_mtime)
         conn.execute(
             """INSERT INTO photos (sha256, ext, taken_at, tz_offset, date_source, camera, width, height,
-                   is_screenshot, phash, sharpness, exposure, faces, face_sharpness)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   is_screenshot, phash, sharpness, exposure, faces, face_sharpness, subject_sharpness,
+                   composition, face_quality)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (frame_sha, ".jpg", taken.isoformat(), a.exif_offset, source, a.camera, a.width, a.height, 0,
-             a.phash, a.sharpness, a.exposure, a.faces, a.face_sharpness),
+             a.phash, a.sharpness, a.exposure, a.faces, a.face_sharpness, a.subject_sharpness,
+             a.composition, a.face_quality),
         )
         stats.rich_frames += 1
     _record_source(conn, rel, st, "rich", "Rich Capture package (kept beside its photo; frames added)", sha)

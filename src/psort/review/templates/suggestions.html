@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "_macros.html" import post %}
+{% block title %}Suggestions{% endblock %}
+{% block content %}
+<h1>Review suggestions</h1>
+<p class="muted">
+  These are recommendations only. They do not change the Library view, favorites, top picks,
+  highlights, or anything published until you accept them.
+</p>
+{{ post(url_for('refresh_suggestions'), "Recalculate suggestions") }}
+{% if not suggestions %}<p>No pending suggestions. Recalculate after a new review or import.</p>{% endif %}
+{% for kind, heading, empty in [
+  ("day", "Daily timeline", "No suggested moments to show on the daily timeline."),
+  ("favorite", "Suggested favorites", "No suggested favorites in the current selection."),
+  ("top", "Suggested top picks", "No monthly standout suggestions yet.")
+] %}
+  <section class="suggestion-group">
+    <h2>{{ heading }} <span class="muted small">{{ by_kind[kind]|length }}</span></h2>
+    {% if not by_kind[kind] %}<p class="muted">{{ empty }}</p>{% endif %}
+    <div class="suggestions">
+      {% for s in by_kind[kind] %}
+        <article class="suggestion">
+          <a href="{{ url_for('moment', moment_id=s.moment_id) }}" class="suggestion-photo">
+            <img src="{{ url_for('thumb', sha=s.sha256, size=320) }}" loading="lazy" alt="{{ s.name }}">
+          </a>
+          <div>
+            <strong>{{ s.name }}</strong>
+            <span class="pill">{{ (100 * s.confidence)|round|int }}% confidence</span>
+            <p class="muted">{{ s.reasons }}</p>
+            <p class="small muted">Model {{ s.model_version }} · {{ s.taken_at[:10] }}</p>
+            <div class="row">
+              {{ post(url_for('accept_suggestion', sha=s.sha256, kind=kind),
+                  {"day": "Show on Library", "favorite": "Make favorite", "top": "Make top pick"}[kind],
+                  "ok") }}
+              {{ post(url_for('dismiss_suggestion', sha=s.sha256, kind=kind), "Not this one") }}
+            </div>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  </section>
+{% endfor %}
+{% endblock %}

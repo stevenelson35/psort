@@ -19,7 +19,7 @@ from scipy.sparse.csgraph import connected_components
 
 from .config import Config
 from .events import slugify
-from .imaging import FaceDetector, load_small
+from .imaging import FaceDetector, _face_metrics, load_small, _sharpness
 
 MIN_FACE_PX = 32  # at analysis size; smaller faces are too blurry to recognize reliably
 BLOCK = 1024  # rows per similarity block, to bound memory with many faces
@@ -58,13 +58,25 @@ def scan(cfg: Config, conn: sqlite3.Connection, log: Callable[[str], None] = pri
             small, _, _, _ = load_small(path)
             bgr = cv2.cvtColor(np.asarray(small), cv2.COLOR_RGB2BGR)
             h, w = bgr.shape[:2]
-            for row in rec.detector.detect_rows(bgr):
+            rows = rec.detector.detect_rows(bgr)
+            for row in rows:
                 x, y, fw, fh = (float(v) for v in row[:4])
                 if min(fw, fh) < MIN_FACE_PX:
                     continue
+                x0, y0 = max(int(x), 0), max(int(y), 0)
+                crop = bgr[y0:int(y + fh), x0:int(x + fw)]
+                face_sharpness = _sharpness(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)) if crop.size else 0.0
                 conn.execute(
-                    "INSERT INTO faces (sha256, x, y, w, h, confidence, embedding) VALUES (?,?,?,?,?,?,?)",
-                    (photo["sha256"], x / w, y / h, fw / w, fh / h, float(row[14]), rec.embed(bgr, row).tobytes()),
+                    "INSERT INTO faces (sha256, x, y, w, h, confidence, embedding, sharpness) VALUES (?,?,?,?,?,?,?,?)",
+                    (photo["sha256"], x / w, y / h, fw / w, fh / h, float(row[14]), rec.embed(bgr, row).tobytes(),
+                     face_sharpness),
+                )
+            gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+            if len(rows):
+                subject, composition, confidence = _face_metrics(gray, rows)
+                conn.execute(
+                    "UPDATE photos SET subject_sharpness = ?, composition = ?, face_quality = ? WHERE sha256 = ?",
+                    (subject, composition, confidence, photo["sha256"]),
                 )
             conn.execute("UPDATE photos SET faces_scanned = 1 WHERE sha256 = ?", (photo["sha256"],))
         if n % 50 == 0:

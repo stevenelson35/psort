@@ -20,6 +20,7 @@ from . import blog as blog_mod
 from . import browse as browse_mod
 from . import highlights as highlights_mod
 from . import recover as recover_mod
+from . import suggestions as suggestions_mod
 from .config import DEFAULT_CONFIG_PATH, DEFAULT_STATE_DIR, Config, ConfigError
 from .dates import UNCERTAIN, sql_in
 from .db import connect
@@ -218,7 +219,17 @@ def score_cmd() -> None:
     """Score photos and pick each moment's best shot."""
     cfg, conn = _open()
     score(cfg, conn)
+    suggestions_mod.refresh(conn)
     typer.echo("Scored.")
+
+
+@app.command("suggestions")
+def suggestions_cmd() -> None:
+    """Rebuild review-only suggestions for daily thumbnails, favorites and top picks."""
+    _, conn = _open()
+    count = suggestions_mod.refresh(conn)
+    pending = conn.execute("SELECT COUNT(*) FROM photo_suggestions WHERE status = 'pending'").fetchone()[0]
+    typer.echo(f"Evaluated {count} suggestions: {pending} pending in `psort review`.")
 
 
 @app.command("curate")
@@ -314,6 +325,13 @@ def _run_pipeline(cfg: Config, conn: sqlite3.Connection, dry_run: bool, recover:
             p.start(4, f"{todo:,} photos to scan" if faces_on else "")
             _faces(cfg, conn, p)
             p.finish(4)
+            # Recognition adds person coverage and per-face sharpness. Re-rank and arrange before
+            # recommendations or highlights consume the final best shots.
+            score(cfg, conn)
+            _curate(cfg, conn, False, p)
+            recommendation_count = suggestions_mod.refresh(conn)
+            write_manifest(cfg, conn)
+            p.echo(f"Suggestions: {recommendation_count} review-only recommendation(s); none applied")
             p.start(5)
             _highlights(cfg, conn, p)
             p.finish(5)

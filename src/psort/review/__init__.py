@@ -25,6 +25,7 @@ from .. import events as events_mod
 from .. import faces as faces_mod
 from .. import videos as videos_mod
 from .. import blog as blog_mod
+from .. import suggestions as suggestions_mod
 from ..config import DEFAULT_CONFIG_PATH, Config
 from ..dates import NO_TIME, UNCERTAIN, sql_in
 from ..db import connect
@@ -144,6 +145,7 @@ def create_app(cfg: Config, config_path: Path | None = None) -> Flask:
                 "trash": one("SELECT COUNT(*) FROM deleted_photos WHERE purged = 0"),
                 "videos": one("SELECT COUNT(*) FROM videos WHERE library_path IS NOT NULL"),
                 "unnamed_groups": one("SELECT COUNT(DISTINCT cluster) FROM faces WHERE cluster IS NOT NULL"),
+                "suggestions": one("SELECT COUNT(*) FROM photo_suggestions WHERE status = 'pending'"),
             },
         }
 
@@ -277,6 +279,7 @@ def create_app(cfg: Config, config_path: Path | None = None) -> Flask:
     def moment(moment_id):
         shots = db().execute(
             f"""SELECT {CARD_COLUMNS}, p.sharpness, p.exposure, p.faces, p.score, p.user_best, p.taken_at,
+                       p.face_quality, p.subject_sharpness, p.composition, p.score_reasons,
                        p.date_source, p.camera
                 FROM photos p WHERE p.moment_id = ? ORDER BY p.is_best DESC, p.score DESC""",
             (moment_id,),
@@ -314,6 +317,30 @@ def create_app(cfg: Config, config_path: Path | None = None) -> Flask:
         for shots in moments.values():
             shots.sort(key=lambda r: (-r["is_best"], -r["score"]))
         return render_template("close_calls.html", moments=moments)
+
+    @app.get("/suggestions")
+    def suggestions_page():
+        rows = suggestions_mod.pending(db())
+        by_kind = {
+            "day": [r for r in rows if r["kind"] == "day"],
+            "favorite": [r for r in rows if r["kind"] == "favorite"],
+            "top": [r for r in rows if r["kind"] == "top"],
+        }
+        return render_template("suggestions.html", suggestions=rows, by_kind=by_kind)
+
+    @app.post("/suggestions/refresh")
+    def refresh_suggestions():
+        count = suggestions_mod.refresh(db())
+        flash(f"Updated {count} recommendation(s). Nothing was applied.")
+        return back("/suggestions")
+
+    @app.post("/suggestions/<sha>/<kind>/accept")
+    def accept_suggestion(sha, kind):
+        return act(actions.accept_suggestion, cfg, db(), sha, kind, default="/suggestions")
+
+    @app.post("/suggestions/<sha>/<kind>/dismiss")
+    def dismiss_suggestion(sha, kind):
+        return act(actions.dismiss_suggestion, db(), sha, kind, default="/suggestions")
 
     @app.get("/videos")
     def videos():

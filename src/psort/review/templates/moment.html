@@ -118,6 +118,9 @@
       <dl>
         <dt>Score</dt><dd>{{ "%.3f"|format(s.score or 0) }} (sharpness {{ s.sharpness|round|int }},
           exposure {{ "%.2f"|format(s.exposure) }}{% if s.faces is not none %}, {{ s.faces }} face{{ "" if s.faces == 1 else "s" }}{% endif %})</dd>
+        {% if s.score_reasons %}<dt>Why</dt><dd class="muted">{{ s.score_reasons }}</dd>{% endif %}
+        <dt>Selection signals</dt><dd class="muted">subject sharpness {{ (s.subject_sharpness or s.sharpness)|round|int }}
+          · framing {{ "%.2f"|format(s.composition if s.composition is not none else 0.5) }}</dd>
         <dt>Taken</dt><dd>{{ s.taken_at.replace("T", " ") }} <span class="muted">({{ s.date_source }})</span></dd>
         {% if s.camera %}<dt>Camera</dt><dd>{{ s.camera }}</dd>{% endif %}
         <dt>Size</dt><dd>{{ s.width }} × {{ s.height }}</dd>

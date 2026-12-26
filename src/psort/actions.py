@@ -5,7 +5,7 @@ import sqlite3
 import hashlib
 from datetime import date, datetime, time
 
-from . import daystatus, highlights, trash
+from . import daystatus, highlights, suggestions, trash
 from .config import Config
 from .library import assign_names, curate, day_of, write_manifest
 from .moments import cluster, regroup, score
@@ -351,6 +351,31 @@ def set_pin(conn: sqlite3.Connection, moment_id: str, pinned: bool) -> None:
     else:
         conn.execute("DELETE FROM library_pins WHERE moment_id = ?", (moment_id,))
     conn.commit()
+
+
+def accept_suggestion(cfg: Config, conn: sqlite3.Connection, sha: str, kind: str) -> None:
+    photo = _photo(conn, sha)
+    if kind == "day":
+        set_pin(conn, photo["moment_id"], True)
+    elif kind == "favorite":
+        if not conn.execute("SELECT 1 FROM favorites WHERE sha256 = ?", (sha,)).fetchone():
+            toggle_favorite(cfg, conn, sha)
+    elif kind == "top":
+        if not conn.execute("SELECT 1 FROM favorites WHERE sha256 = ? AND top = 1", (sha,)).fetchone():
+            toggle_top_pick(cfg, conn, sha)
+    else:
+        raise ActionError(f"Unknown suggestion kind: {kind}")
+    try:
+        suggestions.accept(conn, sha, kind)
+    except ValueError as e:
+        raise ActionError(str(e)) from e
+
+
+def dismiss_suggestion(conn: sqlite3.Connection, sha: str, kind: str) -> None:
+    try:
+        suggestions.dismiss(conn, sha, kind)
+    except ValueError as e:
+        raise ActionError(str(e)) from e
 
 
 def toggle_favorite(cfg: Config, conn: sqlite3.Connection, sha: str) -> bool:

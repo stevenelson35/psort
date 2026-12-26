@@ -17,11 +17,13 @@ SFACE_MODEL_URL = _ZOO + "face_recognition_sface/" + SFACE_MODEL_NAME
 
 @dataclass
 class Weights:
-    sharpness: float = 0.5
-    exposure: float = 0.2
-    faces: float = 0.15
+    sharpness: float = 0.4
+    exposure: float = 0.15
+    faces: float = 0.05
     face_sharpness: float = 0.15
-    resolution: float = 0.1
+    resolution: float = 0.05
+    subject_sharpness: float = 0.1
+    composition: float = 0.1
 
 
 @dataclass
@@ -230,5 +232,9 @@ face_sharpness = {w.face_sharpness}
 # Prefers more pixels when otherwise-similar shots differ in resolution (e.g. a screenshot or a
 # resized copy mixed into the same burst).
 resolution = {w.resolution}
+# Subject detail is measured in face/central subject regions rather than the whole frame.
+subject_sharpness = {w.subject_sharpness}
+# Safe margins, face placement and face size make framing part of the best-shot decision.
+composition = {w.composition}
 """
     )

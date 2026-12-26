@@ -114,7 +114,8 @@ input directories ─[1 scan]─► state DB ─[2 group moments]─► ─[3 sc
 
 ### 5.2 Group moments (cluster)
 
-- A **moment** is a burst of near-identical shots from one camera. Consecutive photos join when they're taken within `burst_gap_seconds` (10) of each other **and** their perceptual hashes are within `phash_threshold` (10 of 64 bits).
+- A **moment** is a burst of near-identical shots from one camera. Consecutive photos join when they're taken within `burst_gap_seconds` (10) of each other **and** their perceptual hashes are within `phash_threshold` (10 of 64 bits). A candidate must agree with both the nearest and median member of the current moment, preventing long A~B~C chains from joining scenes whose endpoints are different.
+- Photos dated only to a known folder or user-set day can also form visual moments. They are grouped conservatively by pHash within that day and camera, using the same median-member rule. Guesses based only on mtime or a month remain separate.
 - **Moment ID** = the content hash of its earliest photo, which stays stable as later batches add photos.
 - **Manual groups:** best-shot selections on a day page can combine separate moments (**Combine selected moments**); selected shots on a moment page can be split out into a new moment (**Move selected to a new moment**). Per-photo overrides are stored in `moment_overrides` and reapplied after every automatic cluster pass, so these edits survive `psort run`.
 
@@ -124,16 +125,21 @@ Scores are compared only **within a moment**. Weights live in `[weights]`:
 
 | Signal | Method |
 |---|---|
-| Sharpness (0.5) | Variance of the Laplacian on a downscaled grayscale image |
-| Exposure (0.2) | Clipped shadows and highlights, and distance from mid-tone |
-| Faces (0.15) | Number of faces found by YuNet |
+| Sharpness (0.4) | Variance of the Laplacian on a downscaled grayscale image |
+| Exposure (0.15) | Clipped shadows and highlights, and distance from mid-tone |
+| Faces (0.05) | Face count plus identified-person coverage |
 | Face sharpness (0.15) | Sharpness of the face regions |
-| Resolution (0.1) | Pixel count, relative to the largest shot in the moment |
+| Resolution (0.05) | Pixel count, relative to the largest shot in the moment |
+| Subject sharpness (0.1) | The weakest detected face crop, falling back to global sharpness when there is no face |
+| Composition (0.1) | Safe face margins, face size, and placement on the frame |
+
+- Per-person face coverage is folded into the faces signal: if people are identified in a moment, a frame is rewarded for including all of them instead of simply containing the most faces.
+- Each score stores a plain-language explanation (`score_reasons`) for the moment page. Suggestions use these reasons rather than presenting a single unexplained probability.
 
 - The highest score is the **best** shot unless you've picked another. Your pick always wins.
 - **Resolution** breaks ties (or near-ties) toward the higher-resolution shot when two photos in a moment otherwise look alike but one has fewer pixels (e.g. a screenshot or a resized copy that wasn't close enough to be flagged a visual duplicate). Photo cards also show each shot's width × height, so you can tell them apart by eye too.
 - **A favorite is preferred next:** if no shot in the moment is explicitly picked, but one is already starred (☆), it becomes the best shot instead of the plain top-scoring one (highest-scoring starred shot, if more than one is starred). Starring a shot re-scores its moment immediately, so this takes effect right away, not just on the next `psort run`. An explicit pick still always wins over a favorite.
-- **Tuning:** psort scores only sharpness, exposure and faces — not framing, composition or subject distance/detail. If the automatic pick is consistently the technically sharper but less well-framed shot, lowering `sharpness` and raising `exposure` in `[weights]` (they don't need to sum to 1) shifts the balance; there's no "framing" signal to weight today, so close calls involving framing differences still need a manual pick.
+- **Tuning:** weights include subject sharpness and face-based composition. They do not need to sum to 1. YuNet landmarks currently provide framing and alignment evidence, but not reliable smile or eye-open labels; those remain future model work rather than inferred guesses.
 - **Close calls:** when the runner-up is within `close_call_margin` (5%) of the best, the moment is flagged for review. The flag clears once you pick (or once a favorite settles it).
 - A user pick always resolves to a real photo in its moment, even if a photo's `duplicate_of` pointer is stale (e.g. left over from an older run); scoring falls back to the picked photo itself rather than silently leaving the moment with no best shot.
 - **Visual duplicates:** the same picture saved again with different bytes (re-downloads, re-compressions, resized shares). Two photos count as copies when all of these hold:
@@ -213,6 +219,8 @@ a_library/
 
 ### 5.9 Favorites and highlights
 
+- **Suggestions:** After scoring, `photo_suggestions` holds conservative review-only candidates for the daily Library view, favorites and top picks. Daily candidates are visually diverse and limited per day; favorites are limited per month; top-pick candidates are rarer. They never alter `library_pins`, `favorites`, highlights, `top_picks/` or publishing until accepted in the review UI. Dismissed suggestions stay dismissed across later runs.
+
 - **Favorites:** ☆/★ on any photo. The **★ Favorites** page filters by year and person, and by **◆ top picks only**.
 - **Top picks:** ◇/◆ beside the star (every day card, the moment page) marks a photo as one of your very best. **A top pick is always a favorite**: one click on ◆ makes it both (and shows its moment on the Library page), so it has its highlights copy too. Un-marking ◆ leaves it a favorite; un-starring ☆ removes both. Each top pick also gets the same 2048px copy in **`top_picks/`**, but **flat**: just `<name>.jpg` in one folder with no year/day levels (names are unique), so the whole set is easy to copy or show off. `top_picks/` is kept in sync exactly like `highlights/` (table `top_picks`; `favorites.top` marks them) and `psort top-picks [--out DIR] [--originals]` syncs it and copies the set, flat, to any folder (web-size JPEGs, or the original files with `--originals`; files already there are left alone).
 - **`highlights/`** holds a 2048px, upright, GPS-free JPEG of each favorite, at the **same folder path and filename** as its original (without any `_alternates`/`_duplicates` level). Each copy's Windows **Title/Subject** is `psort library: <original path>`, and its **Tags** are people plus psort tags.
@@ -260,6 +268,7 @@ a_library/
 - **`psort review`** starts Flask on **127.0.0.1:5000**, with no login. Requests whose Host isn't localhost are refused, and every change needs a per-launch token (a Jinja global, so imported macros see it). Dark mode is the default, with a light toggle remembered per browser.
 - **Errors:** Flask runs with debug off, so an unexpected exception would normally just show a bare "Internal Server Error." A global handler instead logs the full traceback to the terminal running `psort review` and shows a short message (with the exception type and text) as a flash on the page you were on, or an error page for a broken link.
 - **Pages:**
+  - **Suggestions:** a queue grouped into Daily timeline, Suggested favorites and Suggested top picks. Every card links to its moment, shows confidence and plain-language reasons, and has explicit Accept / Not this one actions. Recalculation never promotes a suggestion automatically.
   - **Library:** five views, chosen with buttons and remembered in the `psort-library-view` cookie: **Years & months** (collapsible years and months, each with a collage of up to 6 photos / one per moment, day counts, a mini progress bar and an "N to review" badge; open/closed state is remembered, **Expand all / Collapse all**), **List** (month headings), and **Calendar** (a heatmap, one square per day: green reviewed, amber changed since review, blue not reviewed, grey no photos; click a square to open the day). **★ Favorites (n)**, **◆ Top picks (n)** and **🔒 Private (n)** show only those photos, by year then month (no best-shot stand-ins for days without picks), newest year first with a jump bar; click one to open its moment. Review-progress controls don't apply to those two. A sticky **year jump bar** and an **Only days needing review** filter (remembered) apply to all views. Days show counts, close calls, 🎬 and a colored status badge (✓ reviewed, **pics added** / **moments updated** amber, • new), plus an overall **progress bar** (days and photos reviewed vs. the whole library). A remembered **Show day thumbnails** toggle shows, under each day, the best shot of every moment you ticked **show on Library** on that day's page (up to 12 per day, then "+N more"; hidden thumbnails aren't loaded).
   - **Day/event:** best shots with badges (shots, duplicates, close call, ◉ Live, ◈ Rich, in tray, people, tags, posted in), ☆ favorite, tick → **Delete ticked**, **Combine selected moments**, or tap a **tag chip** (your fixed set; `tag_list`, managed on the Tags page, suggestions until you make one) to tag every photo of the ticked moments (or remove it, with "remove instead"), 🎬 videos, **Mark day reviewed**, and **Mark reviewed & return to Library**. Photo cards show each shot's width × height, and default to **Fit** (uncropped); a remembered **Fill** mode crops to the card frame. Filter the visible picks by identified person, close calls, favorites, 🔒 private, or photos with no identified people; **All** resets the view and **Toggle all filters** selects or clears all specific filters. A starred shot that isn't its moment's best is a **favorite alternate**: it's hidden normally and shown, labeled, only with the **Favorites** filter (a private one likewise with the **🔒 Private** filter). Combining moments carries a **show on Library** pin over to the merged moment. Starring a photo also ticks its moment's **show on Library** box (un-starring leaves it as is). Zoom controls resize photo panels and reflow the grid; sizes are remembered per view.
   - **Day status:** each day is **new** (never reviewed), **reviewed**, **pics added**, or **moments updated**. Marking a day reviewed stores a fingerprint of its photo set and of how those photos are grouped into moments (`daystatus.py`); status is derived by comparing that fingerprint with the day as it is now. So a `psort run` that adds photos to a day, or re-clusters it (e.g. after changing `[cluster]` settings), flags just that day, and days whose photos and grouping didn't change stay reviewed — nothing is reset during a run. Clicking **Mark day reviewed** on a flagged day re-marks it as it is now. Your own combine/split/delete on a reviewed day re-marks it afterward, so your edits don't flag it. Favorites, picks and pins aren't part of the fingerprint. Days marked reviewed by an older psort are fingerprinted (as they are at that moment) by the next command or review start, before any re-clustering.
@@ -344,6 +353,7 @@ Run with `uv run psort …` from the repo.
 | `verify [batch] [--all]` | Safe-to-delete report (§5.5) |
 | `review [--port]` | Review UI |
 | `close-calls` | Lists near-tie moments |
+| `suggestions` | Rebuilds the review-only queue for daily thumbnails, favorites and top picks |
 | `events` · `events name <id> <name> [--through <id>] [--within <event>]` · `events unname <name>` | Events (§5.6) |
 | `faces list` · `crops` · `label <name> --group/--face` · `unlabel --face` · `ignore --face` · `unignore --face` · `scan` | Faces from the command line (§5.7) |
 | `highlights` | Syncs `highlights/` and `top_picks/` (also part of `run`) |
@@ -408,9 +418,11 @@ Run with `uv run psort …` from the repo.
 
 ### Backlog and ideas (not built)
 - **Faster review, next steps** (scoped clicks, in-place day page, shift+click, drag-to-combine and Undo are done, §6): keyboard shortcuts (f/t/x/c), and Undo for split and delete. Opening a day page still takes ~0.5–0.7 s on the big library because `folders()` scans every photo to build the day navigation; cache or narrow that.
-- **Big time-less days:** photos dated only by folder are never grouped (e.g. 2025-12-01 has 3,020 single-photo moments). Group them by perceptual hash within the day; page very large days.
+- **Big time-less days:** folder/user-day photos now group by perceptual hash, but very large day pages still need paging.
 - **People filter** on day pages and in search, beyond Favorites. Optionally, favor shots where family faces are sharp.
-- **Eyes-open / smile** scoring.
+- **Eyes-open / smile** scoring, using a model that emits validated expression/eye labels rather than inferring them from YuNet's point landmarks.
+- **Personal rank learning:** train a local pairwise ranker from explicit best-shot overrides, favorites, top picks and suggestion decisions, with chronological holdout validation.
+- **Richer clustering:** person-overlap and semantic-image embeddings for ambiguous cross-camera or longer-gap merges.
 - **`psort prune`:** delete `_alternates`/`_duplicates` after review, with a preview.
 - **`rebuild-state`:** rebuild the DB from `library/.psort/manifest.json`. Face embeddings aren't in the manifest, so faces would need re-scanning.
 - **Delete for videos** (the trash currently covers photos and their companions only).
@@ -445,16 +457,18 @@ Run with `uv run psort …` from the repo.
 | `progress.py` | Step/overall progress display |
 | `backup.py` | Archives the config and state directories into a dated, commit-tagged `.tar.gz` |
 | `daystatus.py` | Per-day review fingerprints and derived status (new / reviewed / pics added / moments updated) |
+| `suggestions.py` | Non-destructive recommendation scoring and review queue |
 | `review/` | Flask app (`__init__.py`), Jinja templates, `static/style.css` |
 
 ### Data model (SQLite, `~/.local/share/psort/psort.db`)
 - **`sources`:** every inbox file (path relative to its configured input root — root 0 unprefixed, later roots as `_psort_inbox_N/…` — size, mtime, status `image|video|livephoto|rich|sidecar|other|error|junk`, reason, sha256).
-- **`photos`:** one row per unique photo. Holds its date and `date_source`, analysis values, `moment_id`, `score`, `is_best`/`user_best`, `close_call`, `duplicate_of`, permanent `name`, `library_path` and `faces_scanned`.
+- **`photos`:** one row per unique photo. Holds its date and `date_source`, analysis values (including subject/composition signals), `moment_id`, `score` and explanation, `is_best`/`user_best`, `close_call`, `duplicate_of`, permanent `name`, `library_path` and `faces_scanned`.
 - **`moment_overrides`:** manual `sha256 → moment_id` pins from combining/splitting moments by hand; reapplied after every automatic `cluster()` pass so they survive `psort run`.
 - **Other files:**
   - `videos`, `live_clips` (with `photo_path`), `rich_packages` (with `photo_path`), `derived_frames` (frames unpacked from packages), `other_files`
   - each has a `library_path` relative to its root
 - **Review state:**
+  - `photo_suggestions` (pending/accepted/dismissed day-view, favorite and top-pick recommendations)
   - `named_events`, `people`, `faces` (embedding BLOB, `person_id`, `label_source`, `cluster`, `ignored`), `face_rejections`
   - `browse_published` / `browse_files` (what `publish-browse` has on the server), `photos.private` (never published), `tags`, `favorites`, `highlights` (the files psort wrote), `tray` (with `position`), `post_draft`, `exports`, `reviewed` (day, plus `photos_sig`/`moments_sig`/`photo_count` fingerprint), `library_pins` (moments shown on the Library page)
   - `deleted_photos` (with `trash_path`, `purged`, and the full row as JSON)
