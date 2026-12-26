@@ -137,6 +137,7 @@ Scores are compared only **within a moment**. Weights live in `[weights]`:
 - Each score stores a plain-language explanation (`score_reasons`) for the moment page. Suggestions use these reasons rather than presenting a single unexplained probability.
 - After a user has made enough explicit best-shot and favorite choices, a small pairwise ridge model learns their relative feature preferences. Training uses an older 80% / newer 20% chronological holdout. It is disabled when it has fewer than 8 comparisons or the holdout performs no better than chance. The active model is blended at no more than 15% of the technical score, so it cannot overwhelm the explainable baseline.
 - The model's learned features include familiar-person history: the fraction of times each identified person has appeared in confirmed favorites. This is derived locally from the private face labels; identities and weights never leave the state database.
+- Separate **favorite** and **top-pick** classifiers learn from actual picks, accepted suggestions and dismissed suggestions. They use globally normalized image features, a time-ordered holdout, balanced accuracy, and a minimum of 12 labeled examples with both accepted and dismissed classes. Until validated above chance, thresholds remain entirely on the baseline quality score. A validated recommendation contributes at most 25% of its suggestion confidence.
 
 - The highest score is the **best** shot unless you've picked another. Your pick always wins.
 - **Resolution** breaks ties (or near-ties) toward the higher-resolution shot when two photos in a moment otherwise look alike but one has fewer pixels (e.g. a screenshot or a resized copy that wasn't close enough to be flagged a visual duplicate). Photo cards also show each shot's width × height, so you can tell them apart by eye too.
@@ -420,13 +421,14 @@ Run with `uv run psort …` from the repo.
 - **2026-10-08 (night):** `publish-browse` is incremental (§8.1): records of what's on the server, new photos only, atomic manifest, no full-size copies, `index.html` against folder listing, `--verify` (automatic the first time, adopting what's already there).
 - **2026-10-08 (evening):** day page shift+click range select, a sticky selection row (N selected · Clear), drag a photo onto another to combine, and Undo after every combine (§6).
 - **2026-12-26:** best-shot ranking gained subject focus, person coverage, composition and explainable reasons; uncertain folder/user-day photos group conservatively; a non-destructive Suggestions queue recommends day thumbnails, favorites and top picks. A local pairwise model learns from confirmed best/favorite choices with chronological holdout validation, and Guided review prioritizes unreviewed dates near today and upcoming calendar anniversaries across past years.
+- **2026-12-26 (later):** separate favorite and top-pick recommendation classifiers learn from real picks, accepted suggestions and dismissals. They remain disabled until balanced chronological validation is above chance and contribute only a bounded share to suggestion confidence.
 
 ### Backlog and ideas (not built)
 - **Faster review, next steps** (scoped clicks, in-place day page, shift+click, drag-to-combine and Undo are done, §6): keyboard shortcuts (f/t/x/c), and Undo for split and delete. Opening a day page still takes ~0.5–0.7 s on the big library because `folders()` scans every photo to build the day navigation; cache or narrow that.
 - **Big time-less days:** folder/user-day photos now group by perceptual hash, but very large day pages still need paging.
 - **People filter** on day pages and in search, beyond Favorites. Optionally, favor shots where family faces are sharp.
 - **Eyes-open / smile** scoring, using a model that emits validated expression/eye labels rather than inferring them from YuNet's point landmarks.
-- **Personal rank learning:** the local pairwise best-shot model is built and has chronological holdout validation. Next: add a separate global favorite/top-pick ranker so dismissed recommendations become direct negative examples.
+- **Personal rank learning:** best-shot, favorite and top-pick models are built locally with chronological holdout validation. Next: incorporate a validated eye/smile model and semantic image embeddings behind opt-in model versions.
 - **Richer clustering:** person-overlap and semantic-image embeddings for ambiguous cross-camera or longer-gap merges.
 - **`psort prune`:** delete `_alternates`/`_duplicates` after review, with a preview.
 - **`rebuild-state`:** rebuild the DB from `library/.psort/manifest.json`. Face embeddings aren't in the manifest, so faces would need re-scanning.

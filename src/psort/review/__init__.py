@@ -335,7 +335,11 @@ def create_app(cfg: Config, config_path: Path | None = None) -> Flask:
             "top": [r for r in rows if r["kind"] == "top"],
         }
         return render_template("suggestions.html", suggestions=rows, by_kind=by_kind,
-                               ranking=ranking_mod.summary(db()))
+                               ranking=ranking_mod.summary(db()),
+                               recommendation_models={
+                                   kind: ranking_mod.recommendation_summary(db(), kind)
+                                   for kind in ranking_mod.RECOMMENDATION_KINDS
+                               })
 
     @app.get("/guided")
     def guided_review():
@@ -358,6 +362,8 @@ def create_app(cfg: Config, config_path: Path | None = None) -> Flask:
     @app.post("/suggestions/refresh")
     def refresh_suggestions():
         ranking_mod.train(db())
+        for kind in ranking_mod.RECOMMENDATION_KINDS:
+            ranking_mod.train_recommendation(db(), kind)
         count = suggestions_mod.refresh(db())
         flash(f"Updated {count} recommendation(s). Nothing was applied.")
         return back("/suggestions")

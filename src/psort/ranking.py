@@ -21,6 +21,8 @@ FEATURES = (
 MIN_PAIRS = 8
 PURPOSE = "moment"
 MODEL_VERSION = 2
+RECOMMENDATION_KINDS = ("favorite", "top")
+RECOMMENDATION_MIN = 12
 
 
 @dataclass
@@ -117,7 +119,7 @@ def _pairs(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
 
 
 def _fit(differences: np.ndarray) -> np.ndarray:
-    """Pairwise ridge logistic regression. Eight dimensions keeps this fast and interpretable."""
+    """Pairwise ridge logistic regression. Nine dimensions keeps this fast and interpretable."""
     weights = np.zeros(len(FEATURES), dtype=float)
     regularization = 0.08
     rate = 0.12
@@ -156,14 +158,15 @@ def train(conn: sqlite3.Connection) -> Model | None:
     return model
 
 
-def load(conn: sqlite3.Connection) -> Model | None:
+def load(conn: sqlite3.Connection, purpose: str = PURPOSE) -> Model | None:
     row = conn.execute(
-        "SELECT weights, training_pairs, validation FROM ranking_models WHERE purpose = ?", (PURPOSE,)
+        "SELECT weights, training_pairs, validation FROM ranking_models WHERE purpose = ?", (purpose,)
     ).fetchone()
     if row is None:
         return None
     data = json.loads(row["weights"])
-    return Model(np.asarray([data.get(feature, 0.0) for feature in FEATURES]), row["training_pairs"],
+    names = FEATURES + (("baseline",) if purpose in RECOMMENDATION_KINDS else ())
+    return Model(np.asarray([data.get(feature, 0.0) for feature in names]), row["training_pairs"],
                  row["validation"])
 
 
@@ -184,4 +187,150 @@ def summary(conn: sqlite3.Connection) -> dict:
         "pairs": model.training_pairs,
         "accuracy": model.validation,
         "top": [{"name": name, "weight": float(weight)} for name, weight in ranked[:4]],
+    }
+
+
+def _global_features(conn: sqlite3.Connection) -> dict[str, np.ndarray]:
+    rows = conn.execute(
+        """SELECT p.sha256, p.sharpness, p.subject_sharpness, p.exposure, p.faces,
+                  p.face_sharpness, p.width, p.height, p.composition, p.face_quality,
+                  COALESCE((
+                    SELECT AVG(h.favorites * 1.0 / h.seen) FROM (
+                      SELECT f.person_id, COUNT(DISTINCT f.sha256) AS seen,
+                             COUNT(DISTINCT fav.sha256) AS favorites
+                      FROM faces f LEFT JOIN favorites fav ON fav.sha256 = f.sha256
+                      WHERE f.ignored = 0 AND f.person_id IS NOT NULL GROUP BY f.person_id
+                    ) h JOIN faces current ON current.person_id = h.person_id
+                    WHERE current.sha256 = p.sha256 AND current.ignored = 0
+                  ), 0) AS person_history
+           FROM photos p WHERE p.duplicate_of IS NULL"""
+    ).fetchall()
+    features = {
+        r["sha256"]: np.asarray([
+            r["sharpness"],
+            r["subject_sharpness"] if r["subject_sharpness"] is not None else r["sharpness"],
+            r["exposure"] or 0.0,
+            r["faces"] or 0.0,
+            r["face_sharpness"] or 0.0,
+            (r["width"] or 0) * (r["height"] or 0),
+            r["composition"] if r["composition"] is not None else 0.5,
+            r["face_quality"] if r["face_quality"] is not None else 0.0,
+            r["person_history"],
+        ], dtype=float)
+        for r in rows
+    }
+    if not features:
+        return {}
+    matrix = np.stack(list(features.values()))
+    low = np.percentile(matrix, 5, axis=0)
+    high = np.percentile(matrix, 95, axis=0)
+    scale = np.where(high > low, high - low, 1.0)
+    return {sha: np.clip((values - low) / scale, 0.0, 1.0) for sha, values in features.items()}
+
+
+def _recommendation_samples(conn: sqlite3.Connection, kind: str) -> list[tuple[str, int, str]]:
+    rows = {}
+    favorite_sql = """
+        SELECT f.sha256, 1, f.added_at FROM favorites f
+        JOIN photos p ON p.sha256 = f.sha256
+    """ if kind == "favorite" else """
+        SELECT f.sha256, 1, f.added_at FROM favorites f
+        JOIN photos p ON p.sha256 = f.sha256 WHERE f.top = 1
+    """
+    for row in conn.execute(favorite_sql):
+        rows[row[0]] = (row[0], 1, row[2])
+    for row in conn.execute(
+        """SELECT sha256, status, COALESCE(reviewed_at, created_at)
+           FROM photo_suggestions WHERE kind = ? AND status != 'pending'""",
+        (kind,),
+    ):
+        rows[row["sha256"]] = (row["sha256"], int(row["status"] == "accepted"), row[2])
+    return list(rows.values())
+
+
+def _fit_classifier(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    weights = np.zeros(x.shape[1], dtype=float)
+    rate = 0.08
+    regularization = 0.06
+    for _ in range(700):
+        z = np.clip(x @ weights, -30, 30)
+        probability = 1 / (1 + np.exp(-z))
+        gradient = x.T @ (probability - y) / len(y) + regularization * weights
+        weights -= rate * gradient
+    return weights
+
+
+def train_recommendation(conn: sqlite3.Connection, kind: str) -> Model | None:
+    if kind not in RECOMMENDATION_KINDS:
+        raise ValueError(f"Unknown recommendation kind: {kind}")
+    samples = _recommendation_samples(conn, kind)
+    if len(samples) < RECOMMENDATION_MIN or len({label for _, label, _ in samples}) != 2:
+        return load(conn, kind)
+    samples.sort(key=lambda sample: sample[2] or "")
+    features = _global_features(conn)
+    samples = [(sha, label, when) for sha, label, when in samples if sha in features]
+    if len(samples) < RECOMMENDATION_MIN:
+        return load(conn, kind)
+    split = int(len(samples) * 0.8)
+    if split < 6 or len(samples) - split < 3:
+        matrix = np.stack([features[sha] for sha, _, _ in samples])
+        matrix = np.column_stack((matrix, np.ones(len(matrix))))
+        weights = _fit_classifier(
+            matrix,
+            np.asarray([label for _, label, _ in samples], dtype=float),
+        )
+        validation = None
+    else:
+        train_x = np.stack([features[sha] for sha, _, _ in samples[:split]])
+        train_x = np.column_stack((train_x, np.ones(len(train_x))))
+        weights = _fit_classifier(
+            train_x,
+            np.asarray([label for _, label, _ in samples[:split]], dtype=float),
+        )
+        x = np.stack([features[sha] for sha, _, _ in samples[split:]])
+        x = np.column_stack((x, np.ones(len(x))))
+        truth = np.asarray([label for _, label, _ in samples[split:]])
+        predictions = 1 / (1 + np.exp(-(x @ weights))) >= 0.5
+        class_accuracy = [
+            float(np.mean(predictions[truth == label] == label))
+            for label in (0, 1)
+            if np.any(truth == label)
+        ]
+        validation = float(np.mean(class_accuracy)) if class_accuracy else None
+    model = Model(weights, len(samples), validation)
+    conn.execute(
+        """INSERT INTO ranking_models (purpose, version, weights, training_pairs, validation, trained_at)
+           VALUES (?, ?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(purpose) DO UPDATE SET version = excluded.version, weights = excluded.weights,
+             training_pairs = excluded.training_pairs, validation = excluded.validation,
+             trained_at = excluded.trained_at""",
+        (kind, 1, json.dumps(dict(zip(FEATURES + ("baseline",), weights.tolist()))),
+         model.training_pairs, model.validation),
+    )
+    conn.commit()
+    return model
+
+
+def recommendation_scores(conn: sqlite3.Connection, kind: str) -> dict[str, float]:
+    model = load(conn, kind)
+    if model is None or model.confidence <= 0:
+        return {}
+    probabilities = {}
+    for sha, features in _global_features(conn).items():
+        score = np.clip(model.score(np.append(features, 1.0)), -30, 30)
+        probabilities[sha] = float(1 / (1 + np.exp(-score)))
+    return probabilities
+
+
+def recommendation_summary(conn: sqlite3.Connection, kind: str) -> dict:
+    model = load(conn, kind)
+    if model is None:
+        return {"enabled": False, "pairs": 0, "accuracy": None, "top": []}
+    ranked = sorted(zip(FEATURES + ("baseline",), model.weights), key=lambda pair: abs(pair[1]), reverse=True)
+    ranked = [(name, weight) for name, weight in ranked if name != "baseline"]
+    return {
+        "enabled": model.confidence > 0,
+        "pairs": model.training_pairs,
+        "accuracy": model.validation,
+        "top": [{"name": name, "weight": float(weight)} for name, weight in ranked[:3]],
     }

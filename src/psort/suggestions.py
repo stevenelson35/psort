@@ -7,9 +7,9 @@ from collections import defaultdict
 import imagehash
 
 from .library import day_of
-from .ranking import personal_scores
+from .ranking import personal_scores, recommendation_scores
 
-MODEL_VERSION = 1
+MODEL_VERSION = 2
 
 
 def _percentiles(values: dict[str, float | None]) -> dict[str, float]:
@@ -70,6 +70,8 @@ def refresh(conn: sqlite3.Connection) -> int:
     if not rows:
         return 0
     quality = _quality(rows, personal_scores(conn))
+    learned_favorites = recommendation_scores(conn, "favorite")
+    learned_top = recommendation_scores(conn, "top")
     pinned = {r[0] for r in conn.execute("SELECT moment_id FROM library_pins")}
     favorites = {r[0] for r in conn.execute("SELECT sha256 FROM favorites")}
     top_picks = {r[0] for r in conn.execute("SELECT sha256 FROM favorites WHERE top = 1")}
@@ -103,24 +105,36 @@ def refresh(conn: sqlite3.Connection) -> int:
             )))
 
     for month, members in by_month.items():
+        favorite_quality = {
+            sha: 0.75 * value + 0.25 * learned_favorites[sha]
+            if sha in learned_favorites else value
+            for sha, value in quality.items()
+        }
+        top_quality = {
+            sha: 0.75 * value + 0.25 * learned_top[sha]
+            if sha in learned_top else value
+            for sha, value in quality.items()
+        }
         candidates = sorted(
             (r for r in members if r["sha256"] not in favorites),
-            key=lambda r: quality[r["sha256"]],
+            key=lambda r: favorite_quality[r["sha256"]],
             reverse=True,
         )
         for row in candidates[:3]:
-            if quality[row["sha256"]] >= 0.68:
-                pending.append((row["sha256"], "favorite", quality[row["sha256"]],
-                                _reasons(row, quality[row["sha256"]], "strong enough to consider as a favorite")))
+            confidence = favorite_quality[row["sha256"]]
+            if confidence >= 0.68:
+                pending.append((row["sha256"], "favorite", confidence,
+                                _reasons(row, confidence, "strong enough to consider as a favorite")))
 
         top_candidates = [
             r for r in candidates[:12]
-            if r["sha256"] not in top_picks and quality[r["sha256"]] >= 0.82
+            if r["sha256"] not in top_picks and top_quality[r["sha256"]] >= 0.82
         ]
         if top_candidates:
-            row = top_candidates[0]
-            pending.append((row["sha256"], "top", quality[row["sha256"]],
-                            _reasons(row, quality[row["sha256"]], f"standout candidate for {month}")))
+            row = max(top_candidates, key=lambda r: top_quality[r["sha256"]])
+            confidence = top_quality[row["sha256"]]
+            pending.append((row["sha256"], "top", confidence,
+                            _reasons(row, confidence, f"standout candidate for {month}")))
 
     wanted = {(sha, kind) for sha, kind, _, _ in pending}
     conn.execute("DELETE FROM photo_suggestions WHERE status = 'pending'")

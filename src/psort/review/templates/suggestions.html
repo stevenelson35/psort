@@ -20,6 +20,19 @@
     <span class="muted">{{ ranking.pairs }} confirmed comparisons so far. At least 8 are needed before learned preferences can affect ranking.</span>
   {% endif %}
 </div>
+<div class="model-summary">
+  {% for kind, label in [("favorite", "Favorite"), ("top", "Top-pick")] %}
+    {% set learned = recommendation_models[kind] %}
+    <div>
+      <strong>{{ label }} model {{ "active" if learned.enabled else "warming up" }}.</strong>
+      <span class="muted">{{ learned.pairs }} accepted/actual/dismissed decisions{% if learned.accuracy is not none %}
+        · {{ (100 * learned.accuracy)|round|int }}% chronological holdout accuracy{% endif %}.</span>
+      {% if learned.enabled and learned.top %}
+        <span class="muted">Leading signals: {% for item in learned.top %}{{ item.name }}{% if item.weight < 0 %} (avoid){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.</span>
+      {% endif %}
+    </div>
+  {% endfor %}
+</div>
 {% if not suggestions %}<p>No pending suggestions. Recalculate after a new review or import.</p>{% endif %}
 {% for kind, heading, empty in [
   ("day", "Daily timeline", "No suggested moments to show on the daily timeline."),

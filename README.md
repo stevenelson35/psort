@@ -54,6 +54,7 @@ In the review UI you can:
 - review conservative **Suggestions** for day-view thumbnails, favorites, and top picks; nothing is applied or published until you accept it
 - use **Guided review** to review unreviewed days in calendar-priority order: today, then upcoming month/day anniversaries across past years
 - let a small local model learn best-shot preferences from explicit choices and favorites; it remains disabled until a chronological holdout supports it
+- let separate favorite and top-pick recommendation models learn from accepted suggestions, actual picks, and dismissals
 - mark a photo 🔒 private so it's never published (blog, export, browse page); review them all from the Library's 🔒 Private view or a day page's 🔒 Private filter
 - filter day pages by person, close call, or no identified people, and zoom photo panels larger or smaller
 - see every ★ favorite or ◆ top pick by year, each linking back to its moment, from the Library page's Favorites / Top picks views

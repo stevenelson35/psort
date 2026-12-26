@@ -5,7 +5,7 @@ from psort.config import Config, load
 from psort.db import connect
 from psort.guided import annual_offset, queue
 from psort.moments import cluster, score
-from psort.ranking import summary, train
+from psort.ranking import recommendation_summary, summary, train, train_recommendation
 from psort.review import create_app
 from psort.suggestions import refresh
 
@@ -187,4 +187,35 @@ def test_guided_review_walks_to_next_day(psort, tmp_path):
     assert ui.get("/guided/start?today=2026-07-03").status_code == 302
     day = ui.get("/folder/2026/2026-07-03?guided=1&today=2026-07-03")
     assert "Finish &amp; continue" in day.get_data(as_text=True)
+
+
+def test_favorite_model_learns_from_accepted_and_dismissed_suggestions(tmp_path):
+    conn = connect(tmp_path / "state.db")
+    for i in range(24):
+        sha = f"p-{i}"
+        accepted = i % 2 == 0
+        conn.execute(
+            """INSERT INTO photos
+               (sha256, ext, taken_at, date_source, phash, sharpness, exposure, faces,
+                face_sharpness, subject_sharpness, composition, face_quality, width, height,
+                moment_id, library_path, is_best)
+               VALUES (?, '.jpg', ?, 'exif', ?, 100, .8, 1, 100, 100, ?, .8, 1000, 800,
+                       ?, ?, 1)""",
+            (sha, f"2026-01-{i + 1:02d}T10:00:00", f"{i:016x}", .95 if accepted else .15, sha,
+             f"2026/2026-01-{i + 1:02d}/{sha}.jpg"),
+        )
+        conn.execute(
+            """INSERT INTO photo_suggestions
+               (sha256, kind, confidence, reasons, status, reviewed_at)
+               VALUES (?, 'favorite', .8, 'test', ?, ?)""",
+            (sha, "accepted" if accepted else "dismissed", f"2026-02-{i + 1:02d}T10:00:00"),
+        )
+    conn.commit()
+
+    model = train_recommendation(conn, "favorite")
+
+    assert model is not None and model.training_pairs == 24
+    assert model.validation is not None and model.validation >= 0.75
+    learned = recommendation_summary(conn, "favorite")
+    assert learned["enabled"] and learned["top"][0]["name"] == "composition"
 

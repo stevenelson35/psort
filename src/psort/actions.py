@@ -5,7 +5,7 @@ import sqlite3
 import hashlib
 from datetime import date, datetime, time
 
-from . import daystatus, highlights, suggestions, trash
+from . import daystatus, highlights, ranking, suggestions, trash
 from .config import Config
 from .library import assign_names, curate, day_of, write_manifest
 from .moments import cluster, regroup, score
@@ -367,6 +367,8 @@ def accept_suggestion(cfg: Config, conn: sqlite3.Connection, sha: str, kind: str
         raise ActionError(f"Unknown suggestion kind: {kind}")
     try:
         suggestions.accept(conn, sha, kind)
+        if kind in ranking.RECOMMENDATION_KINDS:
+            ranking.train_recommendation(conn, kind)
     except ValueError as e:
         raise ActionError(str(e)) from e
 
@@ -374,6 +376,8 @@ def accept_suggestion(cfg: Config, conn: sqlite3.Connection, sha: str, kind: str
 def dismiss_suggestion(conn: sqlite3.Connection, sha: str, kind: str) -> None:
     try:
         suggestions.dismiss(conn, sha, kind)
+        if kind in ranking.RECOMMENDATION_KINDS:
+            ranking.train_recommendation(conn, kind)
     except ValueError as e:
         raise ActionError(str(e)) from e
 

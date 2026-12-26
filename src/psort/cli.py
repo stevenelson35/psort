@@ -234,11 +234,17 @@ def learn_preferences_cmd() -> None:
     model = ranking_mod.summary(conn)
     if not model["pairs"]:
         typer.echo(f"Not enough confirmed choices yet; need at least {ranking_mod.MIN_PAIRS} comparison pairs.")
-        return
-    accuracy = f"{model['accuracy']:.0%}" if model["accuracy"] is not None else "not enough for holdout"
-    typer.echo(f"Learned from {model['pairs']} comparison pairs; holdout accuracy {accuracy}.")
-    for item in model["top"]:
-        typer.echo(f"  {item['name']}: {item['weight']:+.3f}")
+    else:
+        accuracy = f"{model['accuracy']:.0%}" if model["accuracy"] is not None else "not enough for holdout"
+        typer.echo(f"Learned from {model['pairs']} comparison pairs; holdout accuracy {accuracy}.")
+        for item in model["top"]:
+            typer.echo(f"  {item['name']}: {item['weight']:+.3f}")
+    for kind in ranking_mod.RECOMMENDATION_KINDS:
+        ranking_mod.train_recommendation(conn, kind)
+        learned = ranking_mod.recommendation_summary(conn, kind)
+        status = "active" if learned["enabled"] else "warming up"
+        accuracy = f"{learned['accuracy']:.0%}" if learned["accuracy"] is not None else "n/a"
+        typer.echo(f"{kind.title()} model: {status}, {learned['pairs']} decisions, holdout {accuracy}.")
 
 
 @app.command("suggestions")
@@ -331,6 +337,8 @@ def _run_pipeline(cfg: Config, conn: sqlite3.Connection, dry_run: bool, recover:
         p.finish(1)
         p.start(2)
         score(cfg, conn)
+        for kind in ranking_mod.RECOMMENDATION_KINDS:
+            ranking_mod.train_recommendation(conn, kind)
         ranking_mod.train(conn)
         score(cfg, conn)
         close = conn.execute("SELECT COUNT(DISTINCT moment_id) FROM photos WHERE close_call = 1").fetchone()[0]
