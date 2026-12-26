@@ -26,6 +26,8 @@ from .. import faces as faces_mod
 from .. import videos as videos_mod
 from .. import blog as blog_mod
 from .. import suggestions as suggestions_mod
+from .. import guided as guided_mod
+from .. import ranking as ranking_mod
 from ..config import DEFAULT_CONFIG_PATH, Config
 from ..dates import NO_TIME, UNCERTAIN, sql_in
 from ..db import connect
@@ -251,9 +253,15 @@ def create_app(cfg: Config, config_path: Path | None = None) -> Flask:
             (len(prefix), prefix),
         ).fetchall()
         pinned = {r[0] for r in db().execute("SELECT moment_id FROM library_pins")}
+        guided = request.args.get("guided") == "1"
+        guided_date = request.args.get("today") or None
+        guided_next = guided_mod.next_after(
+            db(), all_folders, key, guided_mod.reference_date(guided_date)
+        ) if guided else None
         return render_template("folder.html", info=info, photos=photos, videos=videos,
                                people=people, photo_people=photo_people, nav=nav, pinned=pinned,
-                               tag_choices=actions.tag_choices(db()) or actions.SUGGESTED_TAGS)
+                               tag_choices=actions.tag_choices(db()) or actions.SUGGESTED_TAGS,
+                               guided=guided, guided_next=guided_next, guided_date=guided_date)
 
     @app.get("/folder/<path:key>/cards")
     def folder_cards(key):
@@ -326,10 +334,30 @@ def create_app(cfg: Config, config_path: Path | None = None) -> Flask:
             "favorite": [r for r in rows if r["kind"] == "favorite"],
             "top": [r for r in rows if r["kind"] == "top"],
         }
-        return render_template("suggestions.html", suggestions=rows, by_kind=by_kind)
+        return render_template("suggestions.html", suggestions=rows, by_kind=by_kind,
+                               ranking=ranking_mod.summary(db()))
+
+    @app.get("/guided")
+    def guided_review():
+        today = guided_mod.reference_date(request.args.get("today"))
+        items = guided_mod.queue(db(), folders(db()), today)
+        return render_template("guided.html", items=items, today=today)
+
+    @app.get("/guided/start")
+    def guided_start():
+        today = guided_mod.reference_date(request.args.get("today"))
+        items = guided_mod.queue(db(), folders(db()), today, limit=1)
+        if not items:
+            flash("Every reviewable day has been reviewed.")
+            return redirect(url_for("index"))
+        args = {"guided": "1"}
+        if request.args.get("today"):
+            args["today"] = request.args["today"]
+        return redirect(url_for("folder", key=items[0]["key"], **args))
 
     @app.post("/suggestions/refresh")
     def refresh_suggestions():
+        ranking_mod.train(db())
         count = suggestions_mod.refresh(db())
         flash(f"Updated {count} recommendation(s). Nothing was applied.")
         return back("/suggestions")

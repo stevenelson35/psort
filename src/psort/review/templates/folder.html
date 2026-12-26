@@ -39,6 +39,20 @@
 <h1>{{ when }} <span class="event">{{ event }}</span>
   {% if info.status == 'new' %}<span class="status status-new">not reviewed yet</span>
   {% elif info.status in ('pics added', 'moments updated') %}<span class="status status-changed">{{ info.status }}</span>{% endif %}</h1>
+{% if guided %}
+  <div class="guided-banner">
+    <strong>Guided review</strong>
+    {% if guided_next %}
+      <span class="muted">Next: {{ pretty_folder(guided_next.key)[0] }} · {{ guided_next.reason }}</span>
+      <a class="btn" href="{{ url_for('folder', key=guided_next.key, guided='1', today=guided_date) }}">Skip to next</a>
+    {% else %}<span class="muted">This is the last day in the queue.</span>{% endif %}
+    {% if info.day and not info.reviewed %}
+      {{ post(url_for('reviewed', day=info.day), "✓ Finish & continue", "ok",
+              next=url_for('folder', key=guided_next.key, guided='1', today=guided_date) if guided_next else url_for('guided_review', today=guided_date)) }}
+    {% endif %}
+    <a class="muted small" href="{{ url_for('guided_review', today=guided_date) }}">See full queue</a>
+  </div>
+{% endif %}
 <p class="row muted">
   <span id="day-moment-count">{{ info.moments }}</span> moments · <span id="day-photo-count">{{ info.photos }}</span> photos{% if info.videos %} · 🎬 {{ info.videos }} video{{ "" if info.videos == 1 else "s" }}{% endif %}
 </p>

@@ -253,6 +253,16 @@ CREATE TABLE IF NOT EXISTS photo_suggestions (
 CREATE INDEX IF NOT EXISTS photo_suggestions_pending
     ON photo_suggestions(status, kind, confidence);
 
+-- Explainable local preference models. Weights are JSON, small, and stay in the private state DB.
+CREATE TABLE IF NOT EXISTS ranking_models (
+    purpose         TEXT PRIMARY KEY,
+    version         INTEGER NOT NULL DEFAULT 1,
+    weights         TEXT NOT NULL,
+    training_pairs  INTEGER NOT NULL,
+    validation      REAL,
+    trained_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Unreadable images psort tried to recover by re-saving the part it could read (recover.py).
 CREATE TABLE IF NOT EXISTS recoveries (
     source_path  TEXT PRIMARY KEY,         -- sources.path of the damaged original

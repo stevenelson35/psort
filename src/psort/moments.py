@@ -12,6 +12,7 @@ import imagehash
 from .config import Config
 from .dates import NO_TIME, sql_in
 from .imaging import face_framing
+from .ranking import load as load_ranking_model, personal_scores
 
 
 def cluster(cfg: Config, conn: sqlite3.Connection) -> int:
@@ -224,6 +225,9 @@ def score(cfg: Config, conn: sqlite3.Connection, moments: set[str] | None = None
         face_details[r["sha256"]].append((r["confidence"], r["sharpness"]))
         if r["person_id"] is not None:
             face_people[r["sha256"]].add(r["person_id"])
+    personal = personal_scores(conn, moments)
+    model = load_ranking_model(conn)
+    personal_weight = model.confidence * 0.15 if model else 0.0
     updates = []
     for _, group in groupby(rows, key=lambda r: r["moment_id"]):
         everyone = list(group)
@@ -268,6 +272,7 @@ def score(cfg: Config, conn: sqlite3.Connection, moments: set[str] | None = None
             s += w.resolution * ((m["width"] or 0) * (m["height"] or 0)) / max_pixels
             s += w.subject_sharpness * subject_sharpness(m) / max_subject_sharp
             s += w.composition * composition(m)
+            s += personal_weight * personal.get(m["sha256"], 0.0)
             scores[m["sha256"]] = s
 
         # A pick of a copy counts as a pick of the copy it duplicates. If that pointer is stale
@@ -307,6 +312,8 @@ def score(cfg: Config, conn: sqlite3.Connection, moments: set[str] | None = None
                 parts.append("subject is in focus")
             if composition(m) >= 0.8:
                 parts.append("faces are safely framed")
+            if personal_weight and personal.get(m["sha256"], 0.0) > 0:
+                parts.append("matches your review preferences")
             if face_people.get(m["sha256"]) and important_people and (
                 len(face_people[m["sha256"]] & important_people) == len(important_people)
             ):

@@ -246,3 +246,29 @@ button.danger:hover { background: var(--error-bg); }
   .suggestions { grid-template-columns: 1fr; }
   .suggestion { grid-template-columns: 1fr; }
 }
+.model-summary, .guided-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem .8rem;
+  margin: .6rem 0 1rem;
+  padding: .6rem .8rem;
+  border: 1px solid var(--line);
+  border-radius: .45rem;
+  background: var(--surface);
+}
+.guided-queue { list-style: none; padding: 0; display: grid; gap: .8rem; }
+.guided-queue li {
+  display: grid;
+  grid-template-columns: minmax(180px, 260px) 1fr;
+  gap: 1rem;
+  align-items: center;
+  padding: .8rem;
+  border: 1px solid var(--line);
+  border-radius: .45rem;
+  background: var(--surface);
+}
+.guided-queue img { display: block; width: 100%; max-height: 180px; object-fit: contain; background: var(--photo-bg); }
+@media (max-width: 650px) {
+  .guided-queue li { grid-template-columns: 1fr; }
+}

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Guided review{% endblock %}
+{% block content %}
+<h1>Guided review</h1>
+<p class="muted">
+  Unreviewed days are ordered for “on this day” browsing: today first, then upcoming calendar
+  dates across past years. Suggestions and close calls raise a day's priority.
+</p>
+{% if not items %}
+  <p class="flash">Everything reviewable has been reviewed.</p>
+{% else %}
+  <p><a class="btn ok" href="{{ url_for('guided_start', today=today.isoformat()) }}">Start guided review</a></p>
+  <ol class="guided-queue">
+    {% for item in items[:50] %}
+      <li>
+        {% if item.preview_sha %}<a href="{{ url_for('folder', key=item.key, guided='1', today=today.isoformat()) }}">
+          <img src="{{ url_for('thumb', sha=item.preview_sha, size=320) }}" loading="lazy" alt="{{ item.preview_name }}">
+        </a>{% endif %}
+        <div>
+          <a href="{{ url_for('folder', key=item.key, guided='1', today=today.isoformat()) }}">
+            <strong>{{ pretty_folder(item.key)[0] }}</strong>
+            {% if pretty_folder(item.key)[1] %}<span class="event">{{ pretty_folder(item.key)[1] }}</span>{% endif %}
+          </a>
+          <p class="muted small">{{ item.reason }} · {{ item.moments }} moments · {{ item.photos }} photos</p>
+          <span class="status {{ 'status-new' if item.status == 'new' else 'status-changed' }}">{{ item.status }}</span>
+        </div>
+      </li>
+    {% endfor %}
+  </ol>
+  {% if items|length > 50 %}<p class="muted">Showing the first 50 of {{ items|length }} unreviewed days.</p>{% endif %}
+{% endif %}
+{% endblock %}

@@ -1,8 +1,11 @@
 import sqlite3
+from datetime import date
 
 from psort.config import Config, load
 from psort.db import connect
+from psort.guided import annual_offset, queue
 from psort.moments import cluster, score
+from psort.ranking import summary, train
 from psort.review import create_app
 from psort.suggestions import refresh
 
@@ -125,4 +128,63 @@ def test_suggestions_are_review_only_and_accept_or_dismiss_explicitly(psort, tmp
         "SELECT status FROM photo_suggestions WHERE sha256 = ? AND kind = 'favorite'",
         (target["sha256"],),
     ).fetchone()[0] == "accepted"
+
+
+def test_personal_ranker_learns_from_confirmed_best_choices(tmp_path):
+    conn = connect(tmp_path / "state.db")
+    for i in range(24):
+        for part, composition, subject in ((0, .95, 120), (1, .25, 60)):
+            sha = f"{i}-{part}"
+            conn.execute(
+                """INSERT INTO photos
+                   (sha256, ext, taken_at, date_source, phash, sharpness, exposure, faces,
+                    face_sharpness, subject_sharpness, composition, face_quality, width, height,
+                    moment_id, user_best)
+                   VALUES (?, '.jpg', ?, 'exif', '1234', 100, .8, 1, 100, ?, ?, .8, 1000, 800, ?, ?)""",
+                (sha, f"2026-01-{i + 1:02d}T10:00:0{part}", subject, composition, str(i), int(part == 0)),
+            )
+    conn.commit()
+
+    model = train(conn)
+    assert model is not None and model.training_pairs == 24
+    assert model.validation is not None and model.validation >= 0.75
+    learned = summary(conn)
+    assert learned["enabled"]
+    assert learned["top"][0]["name"] == "composition"
+
+
+def test_guided_queue_prioritizes_today_and_upcoming_annual_dates(tmp_path):
+    conn = connect(tmp_path / "state.db")
+    days = ["2020-12-26", "2021-12-27", "2022-12-28", "2019-06-01"]
+    for i, day in enumerate(days):
+        conn.execute(
+            """INSERT INTO photos
+               (sha256, ext, taken_at, date_source, camera, width, height, phash, sharpness, exposure,
+                moment_id, score, is_best, library_path)
+               VALUES (?, '.jpg', ?, 'exif', 'test', 1000, 800, ?, 100, .8, ?, 1, 1, ?)""",
+            (str(i), day + "T10:00:00", f"{i:016x}", str(i),
+             f"{day[:4]}/{day}/photo.jpg"),
+        )
+    conn.commit()
+    folders = [
+        {"key": f"{day[:4]}/{day}", "day": day, "reviewed": False, "status": "new",
+         "close_calls": 0, "moments": 1, "photos": 1}
+        for day in days
+    ]
+
+    items = queue(conn, folders, date(2026, 12, 26))
+
+    assert [item["day"] for item in items] == days
+    assert items[0]["annual_distance"] == 0 and items[0]["upcoming"]
+    assert annual_offset("2026-12-27", date(2026, 12, 26)) == (1, False)
+
+
+def test_guided_review_walks_to_next_day(psort, tmp_path):
+    psort("run")
+    ui = create_app(load(tmp_path / "psort.toml")).test_client()
+    page = ui.get("/guided?today=2026-07-03").get_data(as_text=True)
+    assert "Guided review" in page and "2026-07-03" in page
+    assert ui.get("/guided/start?today=2026-07-03").status_code == 302
+    day = ui.get("/folder/2026/2026-07-03?guided=1&today=2026-07-03")
+    assert "Finish &amp; continue" in day.get_data(as_text=True)
 

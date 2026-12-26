@@ -20,6 +20,7 @@ from . import blog as blog_mod
 from . import browse as browse_mod
 from . import highlights as highlights_mod
 from . import recover as recover_mod
+from . import ranking as ranking_mod
 from . import suggestions as suggestions_mod
 from .config import DEFAULT_CONFIG_PATH, DEFAULT_STATE_DIR, Config, ConfigError
 from .dates import UNCERTAIN, sql_in
@@ -219,8 +220,25 @@ def score_cmd() -> None:
     """Score photos and pick each moment's best shot."""
     cfg, conn = _open()
     score(cfg, conn)
+    ranking_mod.train(conn)
+    score(cfg, conn)
     suggestions_mod.refresh(conn)
     typer.echo("Scored.")
+
+
+@app.command("learn-preferences")
+def learn_preferences_cmd() -> None:
+    """Learn and report local best-shot preferences from confirmed review choices."""
+    _, conn = _open()
+    ranking_mod.train(conn)
+    model = ranking_mod.summary(conn)
+    if not model["pairs"]:
+        typer.echo(f"Not enough confirmed choices yet; need at least {ranking_mod.MIN_PAIRS} comparison pairs.")
+        return
+    accuracy = f"{model['accuracy']:.0%}" if model["accuracy"] is not None else "not enough for holdout"
+    typer.echo(f"Learned from {model['pairs']} comparison pairs; holdout accuracy {accuracy}.")
+    for item in model["top"]:
+        typer.echo(f"  {item['name']}: {item['weight']:+.3f}")
 
 
 @app.command("suggestions")
@@ -313,6 +331,8 @@ def _run_pipeline(cfg: Config, conn: sqlite3.Connection, dry_run: bool, recover:
         p.finish(1)
         p.start(2)
         score(cfg, conn)
+        ranking_mod.train(conn)
+        score(cfg, conn)
         close = conn.execute("SELECT COUNT(DISTINCT moment_id) FROM photos WHERE close_call = 1").fetchone()[0]
         p.finish(2, f"{close:,} close call(s)")
         p.start(3)
@@ -327,6 +347,7 @@ def _run_pipeline(cfg: Config, conn: sqlite3.Connection, dry_run: bool, recover:
             p.finish(4)
             # Recognition adds person coverage and per-face sharpness. Re-rank and arrange before
             # recommendations or highlights consume the final best shots.
+            ranking_mod.train(conn)
             score(cfg, conn)
             _curate(cfg, conn, False, p)
             recommendation_count = suggestions_mod.refresh(conn)

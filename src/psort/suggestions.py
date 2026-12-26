@@ -7,6 +7,7 @@ from collections import defaultdict
 import imagehash
 
 from .library import day_of
+from .ranking import personal_scores
 
 MODEL_VERSION = 1
 
@@ -21,13 +22,13 @@ def _percentiles(values: dict[str, float | None]) -> dict[str, float]:
     }
 
 
-def _quality(rows: list[sqlite3.Row]) -> dict[str, float]:
+def _quality(rows: list[sqlite3.Row], personal: dict[str, float] | None = None) -> dict[str, float]:
     by_sha = {r["sha256"]: r for r in rows}
     sharp = _percentiles({sha: r["sharpness"] for sha, r in by_sha.items()})
     subject = _percentiles({sha: r["subject_sharpness"] for sha, r in by_sha.items()})
     pixels = _percentiles({sha: (r["width"] or 0) * (r["height"] or 0) for sha, r in by_sha.items()})
     faces = _percentiles({sha: r["face_quality"] for sha, r in by_sha.items()})
-    return {
+    quality = {
         sha: (
             0.25 * sharp[sha]
             + 0.2 * subject[sha]
@@ -39,6 +40,10 @@ def _quality(rows: list[sqlite3.Row]) -> dict[str, float]:
         )
         for sha, r in by_sha.items()
     }
+    if personal:
+        learned = _percentiles({sha: personal.get(sha) for sha in by_sha})
+        return {sha: 0.85 * value + 0.15 * learned[sha] for sha, value in quality.items()}
+    return quality
 
 
 def _reasons(row: sqlite3.Row, quality: float, extra: str | None = None) -> str:
@@ -64,7 +69,7 @@ def refresh(conn: sqlite3.Connection) -> int:
     ).fetchall()
     if not rows:
         return 0
-    quality = _quality(rows)
+    quality = _quality(rows, personal_scores(conn))
     pinned = {r[0] for r in conn.execute("SELECT moment_id FROM library_pins")}
     favorites = {r[0] for r in conn.execute("SELECT sha256 FROM favorites")}
     top_picks = {r[0] for r in conn.execute("SELECT sha256 FROM favorites WHERE top = 1")}

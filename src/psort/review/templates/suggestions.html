@@ -8,6 +8,18 @@
   highlights, or anything published until you accept them.
 </p>
 {{ post(url_for('refresh_suggestions'), "Recalculate suggestions") }}
+<div class="model-summary">
+  {% if ranking.enabled %}
+    <strong>Personal model active</strong>
+    <span class="muted">{{ ranking.pairs }} confirmed comparisons · {{ (100 * ranking.accuracy)|round|int }}% chronological holdout accuracy.</span>
+    {% if ranking.top %}<span class="muted">Strongest learned preferences:
+      {% for item in ranking.top %}{{ item.name }}{% if item.weight < 0 %} (avoid){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.
+    </span>{% endif %}
+  {% else %}
+    <strong>Personal model warming up.</strong>
+    <span class="muted">{{ ranking.pairs }} confirmed comparisons so far. At least 8 are needed before learned preferences can affect ranking.</span>
+  {% endif %}
+</div>
 {% if not suggestions %}<p>No pending suggestions. Recalculate after a new review or import.</p>{% endif %}
 {% for kind, heading, empty in [
   ("day", "Daily timeline", "No suggested moments to show on the daily timeline."),

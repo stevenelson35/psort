@@ -52,6 +52,8 @@ In the review UI you can:
 - identify, correct, or ignore a detected face right from its photo, not just from the Faces pages
 - star favorites (preferred automatically as a moment's best shot over the plain top score), mark ◆ top picks (always favorites too; copied flat to `top_picks/`), and delete junk (it goes to a trash you can restore from)
 - review conservative **Suggestions** for day-view thumbnails, favorites, and top picks; nothing is applied or published until you accept it
+- use **Guided review** to review unreviewed days in calendar-priority order: today, then upcoming month/day anniversaries across past years
+- let a small local model learn best-shot preferences from explicit choices and favorites; it remains disabled until a chronological holdout supports it
 - mark a photo 🔒 private so it's never published (blog, export, browse page); review them all from the Library's 🔒 Private view or a day page's 🔒 Private filter
 - filter day pages by person, close call, or no identified people, and zoom photo panels larger or smaller
 - see every ★ favorite or ◆ top pick by year, each linking back to its moment, from the Library page's Favorites / Top picks views
@@ -72,6 +74,7 @@ uv run psort highlights             # sync highlights/ and top_picks/ with your 
 uv run psort top-picks --out DIR [--originals]   # copy the ◆ top picks, flat, to DIR (web-size, or originals)
 uv run psort close-calls            # list near-tie moments
 uv run psort suggestions           # rebuild the review-only recommendation queue
+uv run psort learn-preferences     # train/report the local best-shot preference model
 uv run psort events | events name <id> <name> [--through <id>] | events unname <name>
 uv run psort faces list | crops | label <name> --group <id> | unlabel --face <id> | ignore --face <id> | unignore --face <id>
 uv run psort backup [--out DIR] [--include-caches]    # archive config + state (DB, face models) to a dated .tar.gz; caches skipped unless asked

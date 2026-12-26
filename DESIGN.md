@@ -135,6 +135,8 @@ Scores are compared only **within a moment**. Weights live in `[weights]`:
 
 - Per-person face coverage is folded into the faces signal: if people are identified in a moment, a frame is rewarded for including all of them instead of simply containing the most faces.
 - Each score stores a plain-language explanation (`score_reasons`) for the moment page. Suggestions use these reasons rather than presenting a single unexplained probability.
+- After a user has made enough explicit best-shot and favorite choices, a small pairwise ridge model learns their relative feature preferences. Training uses an older 80% / newer 20% chronological holdout. It is disabled when it has fewer than 8 comparisons or the holdout performs no better than chance. The active model is blended at no more than 15% of the technical score, so it cannot overwhelm the explainable baseline.
+- The model's learned features include familiar-person history: the fraction of times each identified person has appeared in confirmed favorites. This is derived locally from the private face labels; identities and weights never leave the state database.
 
 - The highest score is the **best** shot unless you've picked another. Your pick always wins.
 - **Resolution** breaks ties (or near-ties) toward the higher-resolution shot when two photos in a moment otherwise look alike but one has fewer pixels (e.g. a screenshot or a resized copy that wasn't close enough to be flagged a visual duplicate). Photo cards also show each shot's width × height, so you can tell them apart by eye too.
@@ -269,6 +271,7 @@ a_library/
 - **Errors:** Flask runs with debug off, so an unexpected exception would normally just show a bare "Internal Server Error." A global handler instead logs the full traceback to the terminal running `psort review` and shows a short message (with the exception type and text) as a flash on the page you were on, or an error page for a broken link.
 - **Pages:**
   - **Suggestions:** a queue grouped into Daily timeline, Suggested favorites and Suggested top picks. Every card links to its moment, shows confidence and plain-language reasons, and has explicit Accept / Not this one actions. Recalculation never promotes a suggestion automatically.
+  - **Guided review:** unreviewed folders are ranked by their month/day relative to today, with today's date first and upcoming annual dates next. Pending suggestions and close calls raise a day's priority. The page can start a sequential review; **Finish & continue** marks the current day and moves to the next relevant date. The queue is especially useful for an “on this day” web app.
   - **Library:** five views, chosen with buttons and remembered in the `psort-library-view` cookie: **Years & months** (collapsible years and months, each with a collage of up to 6 photos / one per moment, day counts, a mini progress bar and an "N to review" badge; open/closed state is remembered, **Expand all / Collapse all**), **List** (month headings), and **Calendar** (a heatmap, one square per day: green reviewed, amber changed since review, blue not reviewed, grey no photos; click a square to open the day). **★ Favorites (n)**, **◆ Top picks (n)** and **🔒 Private (n)** show only those photos, by year then month (no best-shot stand-ins for days without picks), newest year first with a jump bar; click one to open its moment. Review-progress controls don't apply to those two. A sticky **year jump bar** and an **Only days needing review** filter (remembered) apply to all views. Days show counts, close calls, 🎬 and a colored status badge (✓ reviewed, **pics added** / **moments updated** amber, • new), plus an overall **progress bar** (days and photos reviewed vs. the whole library). A remembered **Show day thumbnails** toggle shows, under each day, the best shot of every moment you ticked **show on Library** on that day's page (up to 12 per day, then "+N more"; hidden thumbnails aren't loaded).
   - **Day/event:** best shots with badges (shots, duplicates, close call, ◉ Live, ◈ Rich, in tray, people, tags, posted in), ☆ favorite, tick → **Delete ticked**, **Combine selected moments**, or tap a **tag chip** (your fixed set; `tag_list`, managed on the Tags page, suggestions until you make one) to tag every photo of the ticked moments (or remove it, with "remove instead"), 🎬 videos, **Mark day reviewed**, and **Mark reviewed & return to Library**. Photo cards show each shot's width × height, and default to **Fit** (uncropped); a remembered **Fill** mode crops to the card frame. Filter the visible picks by identified person, close calls, favorites, 🔒 private, or photos with no identified people; **All** resets the view and **Toggle all filters** selects or clears all specific filters. A starred shot that isn't its moment's best is a **favorite alternate**: it's hidden normally and shown, labeled, only with the **Favorites** filter (a private one likewise with the **🔒 Private** filter). Combining moments carries a **show on Library** pin over to the merged moment. Starring a photo also ticks its moment's **show on Library** box (un-starring leaves it as is). Zoom controls resize photo panels and reflow the grid; sizes are remembered per view.
   - **Day status:** each day is **new** (never reviewed), **reviewed**, **pics added**, or **moments updated**. Marking a day reviewed stores a fingerprint of its photo set and of how those photos are grouped into moments (`daystatus.py`); status is derived by comparing that fingerprint with the day as it is now. So a `psort run` that adds photos to a day, or re-clusters it (e.g. after changing `[cluster]` settings), flags just that day, and days whose photos and grouping didn't change stay reviewed — nothing is reset during a run. Clicking **Mark day reviewed** on a flagged day re-marks it as it is now. Your own combine/split/delete on a reviewed day re-marks it afterward, so your edits don't flag it. Favorites, picks and pins aren't part of the fingerprint. Days marked reviewed by an older psort are fingerprinted (as they are at that moment) by the next command or review start, before any re-clustering.
@@ -354,6 +357,7 @@ Run with `uv run psort …` from the repo.
 | `review [--port]` | Review UI |
 | `close-calls` | Lists near-tie moments |
 | `suggestions` | Rebuilds the review-only queue for daily thumbnails, favorites and top picks |
+| `learn-preferences` | Trains and reports the local best-shot preference model from confirmed review choices |
 | `events` · `events name <id> <name> [--through <id>] [--within <event>]` · `events unname <name>` | Events (§5.6) |
 | `faces list` · `crops` · `label <name> --group/--face` · `unlabel --face` · `ignore --face` · `unignore --face` · `scan` | Faces from the command line (§5.7) |
 | `highlights` | Syncs `highlights/` and `top_picks/` (also part of `run`) |
@@ -415,13 +419,14 @@ Run with `uv run psort …` from the repo.
 - **2026-10-08 (later):** fast clicks (§6): a review click took ~3 s and a combine ~7 s; both now redo only the moments they change (~15 ms plus file moves), POSTs are serialized by a lock, and the day page updates cards in place with `fetch()`. Checked in headless Chrome with a test library.
 - **2026-10-08 (night):** `publish-browse` is incremental (§8.1): records of what's on the server, new photos only, atomic manifest, no full-size copies, `index.html` against folder listing, `--verify` (automatic the first time, adopting what's already there).
 - **2026-10-08 (evening):** day page shift+click range select, a sticky selection row (N selected · Clear), drag a photo onto another to combine, and Undo after every combine (§6).
+- **2026-12-26:** best-shot ranking gained subject focus, person coverage, composition and explainable reasons; uncertain folder/user-day photos group conservatively; a non-destructive Suggestions queue recommends day thumbnails, favorites and top picks. A local pairwise model learns from confirmed best/favorite choices with chronological holdout validation, and Guided review prioritizes unreviewed dates near today and upcoming calendar anniversaries across past years.
 
 ### Backlog and ideas (not built)
 - **Faster review, next steps** (scoped clicks, in-place day page, shift+click, drag-to-combine and Undo are done, §6): keyboard shortcuts (f/t/x/c), and Undo for split and delete. Opening a day page still takes ~0.5–0.7 s on the big library because `folders()` scans every photo to build the day navigation; cache or narrow that.
 - **Big time-less days:** folder/user-day photos now group by perceptual hash, but very large day pages still need paging.
 - **People filter** on day pages and in search, beyond Favorites. Optionally, favor shots where family faces are sharp.
 - **Eyes-open / smile** scoring, using a model that emits validated expression/eye labels rather than inferring them from YuNet's point landmarks.
-- **Personal rank learning:** train a local pairwise ranker from explicit best-shot overrides, favorites, top picks and suggestion decisions, with chronological holdout validation.
+- **Personal rank learning:** the local pairwise best-shot model is built and has chronological holdout validation. Next: add a separate global favorite/top-pick ranker so dismissed recommendations become direct negative examples.
 - **Richer clustering:** person-overlap and semantic-image embeddings for ambiguous cross-camera or longer-gap merges.
 - **`psort prune`:** delete `_alternates`/`_duplicates` after review, with a preview.
 - **`rebuild-state`:** rebuild the DB from `library/.psort/manifest.json`. Face embeddings aren't in the manifest, so faces would need re-scanning.
@@ -458,6 +463,8 @@ Run with `uv run psort …` from the repo.
 | `backup.py` | Archives the config and state directories into a dated, commit-tagged `.tar.gz` |
 | `daystatus.py` | Per-day review fingerprints and derived status (new / reviewed / pics added / moments updated) |
 | `suggestions.py` | Non-destructive recommendation scoring and review queue |
+| `ranking.py` | Local explainable pairwise best-shot learning and holdout validation |
+| `guided.py` | Annual-date priority queue for guided review |
 | `review/` | Flask app (`__init__.py`), Jinja templates, `static/style.css` |
 
 ### Data model (SQLite, `~/.local/share/psort/psort.db`)
@@ -469,6 +476,7 @@ Run with `uv run psort …` from the repo.
   - each has a `library_path` relative to its root
 - **Review state:**
   - `photo_suggestions` (pending/accepted/dismissed day-view, favorite and top-pick recommendations)
+  - `ranking_models` (small JSON preference weights, sample count and holdout accuracy)
   - `named_events`, `people`, `faces` (embedding BLOB, `person_id`, `label_source`, `cluster`, `ignored`), `face_rejections`
   - `browse_published` / `browse_files` (what `publish-browse` has on the server), `photos.private` (never published), `tags`, `favorites`, `highlights` (the files psort wrote), `tray` (with `position`), `post_draft`, `exports`, `reviewed` (day, plus `photos_sig`/`moments_sig`/`photo_count` fingerprint), `library_pins` (moments shown on the Library page)
   - `deleted_photos` (with `trash_path`, `purged`, and the full row as JSON)
