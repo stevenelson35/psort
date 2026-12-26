@@ -116,6 +116,7 @@ input directories ─[1 scan]─► state DB ─[2 group moments]─► ─[3 sc
 
 - A **moment** is a burst of near-identical shots from one camera. Consecutive photos join when they're taken within `burst_gap_seconds` (10) of each other **and** their perceptual hashes are within `phash_threshold` (10 of 64 bits). A candidate must agree with both the nearest and median member of the current moment, preventing long A~B~C chains from joining scenes whose endpoints are different.
 - Photos dated only to a known folder or user-set day can also form visual moments. They are grouped conservatively by pHash within that day and camera, using the same median-member rule. Guesses based only on mtime or a month remain separate.
+- A separate-camera moment may be merged only when shots are within `cross_camera_gap_seconds` (3), pHash distance is at most `cross_camera_phash_threshold` (6), and the two candidates share at least one identified person. This supports synchronized phone/DSLR coverage without merging unrelated cameras merely because timestamps are close.
 - **Moment ID** = the content hash of its earliest photo, which stays stable as later batches add photos.
 - **Manual groups:** best-shot selections on a day page can combine separate moments (**Combine selected moments**); selected shots on a moment page can be split out into a new moment (**Move selected to a new moment**). Per-photo overrides are stored in `moment_overrides` and reapplied after every automatic cluster pass, so these edits survive `psort run`.
 
@@ -132,6 +133,9 @@ Scores are compared only **within a moment**. Weights live in `[weights]`:
 | Resolution (0.05) | Pixel count, relative to the largest shot in the moment |
 | Subject sharpness (0.1) | The weakest detected face crop, falling back to global sharpness when there is no face |
 | Composition (0.1) | Safe face margins, face size, and placement on the frame |
+| Saliency | Explainable visual subject placement, included in composition |
+| Edge safety | Penalizes strong subject lines cut at a frame edge |
+| Horizon level | Penalizes a detected horizontal line tilted more than a few degrees |
 
 - Per-person face coverage is folded into the faces signal: if people are identified in a moment, a frame is rewarded for including all of them instead of simply containing the most faces.
 - Each score stores a plain-language explanation (`score_reasons`) for the moment page. Suggestions use these reasons rather than presenting a single unexplained probability.
@@ -359,6 +363,7 @@ Run with `uv run psort …` from the repo.
 | `close-calls` | Lists near-tie moments |
 | `suggestions` | Rebuilds the review-only queue for daily thumbnails, favorites and top picks |
 | `learn-preferences` | Trains and reports the local best-shot preference model from confirmed review choices |
+| `reanalyze-quality` | Recomputes visual quality metrics for existing library photos and re-scores them |
 | `events` · `events name <id> <name> [--through <id>] [--within <event>]` · `events unname <name>` | Events (§5.6) |
 | `faces list` · `crops` · `label <name> --group/--face` · `unlabel --face` · `ignore --face` · `unignore --face` · `scan` | Faces from the command line (§5.7) |
 | `highlights` | Syncs `highlights/` and `top_picks/` (also part of `run`) |
@@ -422,6 +427,7 @@ Run with `uv run psort …` from the repo.
 - **2026-10-08 (evening):** day page shift+click range select, a sticky selection row (N selected · Clear), drag a photo onto another to combine, and Undo after every combine (§6).
 - **2026-12-26:** best-shot ranking gained subject focus, person coverage, composition and explainable reasons; uncertain folder/user-day photos group conservatively; a non-destructive Suggestions queue recommends day thumbnails, favorites and top picks. A local pairwise model learns from confirmed best/favorite choices with chronological holdout validation, and Guided review prioritizes unreviewed dates near today and upcoming calendar anniversaries across past years.
 - **2026-12-26 (later):** separate favorite and top-pick recommendation classifiers learn from real picks, accepted suggestions and dismissals. They remain disabled until balanced chronological validation is above chance and contribute only a bounded share to suggestion confidence.
+- **2026-12-26 (visual phase):** model-free saliency, frame-edge and horizon metrics augment composition without external services or new model downloads. Existing library photos can be backfilled with `reanalyze-quality`. Cross-camera clustering now requires a shared identified person, very close time and close pHash.
 
 ### Backlog and ideas (not built)
 - **Faster review, next steps** (scoped clicks, in-place day page, shift+click, drag-to-combine and Undo are done, §6): keyboard shortcuts (f/t/x/c), and Undo for split and delete. Opening a day page still takes ~0.5–0.7 s on the big library because `folders()` scans every photo to build the day navigation; cache or narrow that.
@@ -429,7 +435,7 @@ Run with `uv run psort …` from the repo.
 - **People filter** on day pages and in search, beyond Favorites. Optionally, favor shots where family faces are sharp.
 - **Eyes-open / smile** scoring, using a model that emits validated expression/eye labels rather than inferring them from YuNet's point landmarks.
 - **Personal rank learning:** best-shot, favorite and top-pick models are built locally with chronological holdout validation. Next: incorporate a validated eye/smile model and semantic image embeddings behind opt-in model versions.
-- **Richer clustering:** person-overlap and semantic-image embeddings for ambiguous cross-camera or longer-gap merges.
+- **Richer clustering:** cross-camera person/pHash clustering is built. Next is a validated semantic-image embedding for longer-gap or visually transformed merges.
 - **`psort prune`:** delete `_alternates`/`_duplicates` after review, with a preview.
 - **`rebuild-state`:** rebuild the DB from `library/.psort/manifest.json`. Face embeddings aren't in the manifest, so faces would need re-scanning.
 - **Delete for videos** (the trash currently covers photos and their companions only).

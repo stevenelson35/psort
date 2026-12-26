@@ -69,6 +69,9 @@ class Analysis:
     subject_sharpness: float
     composition: float
     face_quality: float | None
+    saliency: float
+    edge_truncation: float
+    horizon_tilt: float
 
 
 class FaceDetector:
@@ -119,6 +122,58 @@ def face_framing(boxes: list[tuple[float, float, float, float]]) -> float:
         placement = 1 - min(min(abs(cx - t), abs(cy - t)) for t in thirds)
         framing.append(0.45 * edge + 0.25 * size_score + 0.3 * placement)
     return float(np.mean(framing)) if framing else 0.5
+
+
+def visual_composition(gray: np.ndarray) -> tuple[float, float, float, float]:
+    """Local, model-free framing signals: salient placement, edge cuts and horizon tilt."""
+    # These measurements are relative to the frame. A 384 px copy preserves those ratios while
+    # keeping Hough/Canny analysis fast enough for thousands of imports.
+    if max(gray.shape) > 384:
+        scale = 384 / max(gray.shape)
+        gray = cv2.resize(gray, (max(1, round(gray.shape[1] * scale)),
+                                 max(1, round(gray.shape[0] * scale))),
+                          interpolation=cv2.INTER_AREA)
+    height, width = gray.shape
+    blurred = cv2.GaussianBlur(gray, (0, 0), sigmaX=max(1.0, min(height, width) / 100))
+    residual = cv2.absdiff(gray, blurred).astype(np.float32)
+    threshold = float(np.percentile(residual, 75))
+    weights = np.maximum(residual - threshold, 0)
+    total = float(weights.sum())
+    if total:
+        yy, xx = np.indices(gray.shape)
+        cx, cy = float((xx * weights).sum() / total / width), float((yy * weights).sum() / total / height)
+        placement = 1 - min(min(abs(cx - t), abs(cy - t)) for t in (1 / 3, 2 / 3))
+        saliency = 0.65 * placement + 0.35 * min(1.0, float(np.count_nonzero(weights)) / (height * width) * 12)
+    else:
+        saliency = 0.5
+
+    border = max(2, min(height, width) // 80)
+    edges = cv2.Canny(gray, 60, 150)
+    edge_pixels = np.concatenate((
+        edges[:border].ravel(),
+        edges[-border:].ravel(),
+        edges[:, :border].ravel(),
+        edges[:, -border:].ravel(),
+    ))
+    edge_truncation = float(np.mean(edge_pixels > 0))
+
+    lines = cv2.HoughLinesP(edges, 1, np.pi / 180, threshold=max(20, width // 12),
+                            minLineLength=max(30, width // 4), maxLineGap=max(8, width // 40))
+    angles = []
+    if lines is not None:
+        for x1, y1, x2, y2 in lines.reshape(-1, 4):
+            angle = float(np.degrees(np.arctan2(y2 - y1, x2 - x1)))
+            if abs(angle) <= 20:
+                length = float(np.hypot(x2 - x1, y2 - y1))
+                angles.extend([abs(angle)] * max(1, int(length / 20)))
+    horizon_tilt = float(np.median(angles)) if angles else 0.0
+    composition = np.clip(
+        0.55 * saliency + 0.25 * (1 - min(1.0, edge_truncation * 8)) +
+        0.2 * (1 - min(1.0, horizon_tilt / 10)),
+        0.0,
+        1.0,
+    )
+    return float(composition), float(saliency), edge_truncation, horizon_tilt
 
 
 def _face_metrics(gray: np.ndarray, rows: np.ndarray) -> tuple[float, float, float]:
@@ -207,7 +262,7 @@ def analyze(path: Path, faces: FaceDetector | None = None) -> Analysis:
 
     face_count = face_sharpness = None
     subject_sharpness = _sharpness(gray)
-    composition = 0.5
+    composition, saliency, edge_truncation, horizon_tilt = visual_composition(gray)
     face_quality = None
     if faces is not None:
         rows = faces.detect_rows(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
@@ -216,10 +271,11 @@ def analyze(path: Path, faces: FaceDetector | None = None) -> Analysis:
         crops = [gray[max(y, 0) : max(y, 0) + h, max(x, 0) : max(x, 0) + w] for x, y, w, h in boxes]
         crops = [c for c in crops if c.size > 0]
         face_sharpness = float(np.mean([_sharpness(c) for c in crops])) if crops else 0.0
-        face_focus, composition, confidence = _face_metrics(gray, rows)
+        face_focus, face_composition, confidence = _face_metrics(gray, rows)
         if rows.size:
             subject_sharpness = face_focus
             face_quality = confidence
+            composition = 0.6 * face_composition + 0.4 * composition
 
     return Analysis(
         exif_datetime=exif_ifd.get(_TAG_DATETIME_ORIGINAL) or exif.get(_TAG_DATETIME),
@@ -235,4 +291,7 @@ def analyze(path: Path, faces: FaceDetector | None = None) -> Analysis:
         subject_sharpness=subject_sharpness,
         composition=composition,
         face_quality=face_quality,
+        saliency=saliency,
+        edge_truncation=edge_truncation,
+        horizon_tilt=horizon_tilt,
     )

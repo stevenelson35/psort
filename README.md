@@ -76,6 +76,7 @@ uv run psort top-picks --out DIR [--originals]   # copy the ◆ top picks, flat,
 uv run psort close-calls            # list near-tie moments
 uv run psort suggestions           # rebuild the review-only recommendation queue
 uv run psort learn-preferences     # train/report the local best-shot preference model
+uv run psort reanalyze-quality     # backfill visual quality metrics for existing library photos
 uv run psort events | events name <id> <name> [--through <id>] | events unname <name>
 uv run psort faces list | crops | label <name> --group <id> | unlabel --face <id> | ignore --face <id> | unignore --face <id>
 uv run psort backup [--out DIR] [--include-caches]    # archive config + state (DB, face models) to a dated .tar.gz; caches skipped unless asked

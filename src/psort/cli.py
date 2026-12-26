@@ -28,6 +28,7 @@ from .db import connect
 from .export import ExportError, export
 from . import ingest as ingest_mod
 from .ingest import ingest
+from .imaging import FaceDetector, analyze
 from .library import curate, verify, write_manifest
 from .moments import cluster, score
 from .progress import Progress, Stage
@@ -245,6 +246,43 @@ def learn_preferences_cmd() -> None:
         status = "active" if learned["enabled"] else "warming up"
         accuracy = f"{learned['accuracy']:.0%}" if learned["accuracy"] is not None else "n/a"
         typer.echo(f"{kind.title()} model: {status}, {learned['pairs']} decisions, holdout {accuracy}.")
+
+
+@app.command("reanalyze-quality")
+def reanalyze_quality_cmd() -> None:
+    """Recompute saliency, edge and horizon signals for existing library photos, then re-score."""
+    cfg, conn = _open()
+    detector = FaceDetector.load(cfg.face_model)
+    rows = conn.execute(
+        "SELECT sha256, library_path FROM photos WHERE library_path IS NOT NULL ORDER BY taken_at"
+    ).fetchall()
+    updated = 0
+    missing = 0
+    for i, row in enumerate(rows, 1):
+        path = cfg.library / row["library_path"]
+        if not path.exists():
+            missing += 1
+            continue
+        analysis = analyze(path, detector)
+        conn.execute(
+            """UPDATE photos SET sharpness = ?, exposure = ?, faces = ?, face_sharpness = ?,
+               subject_sharpness = ?, composition = ?, face_quality = ?, saliency = ?,
+               edge_truncation = ?, horizon_tilt = ? WHERE sha256 = ?""",
+            (analysis.sharpness, analysis.exposure, analysis.faces, analysis.face_sharpness,
+             analysis.subject_sharpness, analysis.composition, analysis.face_quality, analysis.saliency,
+             analysis.edge_truncation, analysis.horizon_tilt, row["sha256"]),
+        )
+        updated += 1
+        if i % 100 == 0:
+            conn.commit()
+            typer.echo(f"  …{updated:,} of {len(rows):,} quality metrics updated")
+    conn.commit()
+    score(cfg, conn)
+    suggestions_mod.refresh(conn)
+    _curate(cfg, conn, dry_run=False)
+    _highlights(cfg, conn)
+    write_manifest(cfg, conn)
+    typer.echo(f"Reanalyzed {updated:,} photo(s); {missing:,} missing library file(s) were skipped.")
 
 
 @app.command("suggestions")

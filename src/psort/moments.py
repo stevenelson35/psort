@@ -27,7 +27,7 @@ def cluster(cfg: Config, conn: sqlite3.Connection) -> int:
     day_only = [r for r in rows if r["date_source"] in ("folder", "user-day")]
     moments.extend([r] for r in uncertain)
 
-    hashes = {r["sha256"]: imagehash.hex_to_hash(r["phash"]) for r in dated}
+    hashes = {r["sha256"]: imagehash.hex_to_hash(r["phash"]) for r in rows}
     for _, camera_rows in groupby(dated, key=lambda r: r["camera"] or ""):
         current: list[sqlite3.Row] = []
         for row in camera_rows:
@@ -40,6 +40,7 @@ def cluster(cfg: Config, conn: sqlite3.Connection) -> int:
         if current:
             moments.append(current)
     moments.extend(_cluster_day_only(cfg, day_only))
+    moments = _merge_cross_camera(cfg, conn, moments, hashes)
 
     for members in moments:
         moment_id = members[0]["sha256"]  # earliest photo: stable as later batches arrive
@@ -199,6 +200,55 @@ def _cluster_day_only(cfg: Config, rows: list[sqlite3.Row]) -> list[list[sqlite3
     return result
 
 
+def _merge_cross_camera(cfg: Config, conn: sqlite3.Connection, moments: list[list[sqlite3.Row]],
+                        hashes: dict[str, imagehash.ImageHash]) -> list[list[sqlite3.Row]]:
+    """Merge only strong evidence across cameras: named-person overlap, close time and pHash."""
+    people: dict[str, set[int]] = defaultdict(set)
+    for row in conn.execute(
+        "SELECT sha256, person_id FROM faces WHERE person_id IS NOT NULL AND ignored = 0"
+    ):
+        people[row["sha256"]].add(row["person_id"])
+    parent = list(range(len(moments)))
+
+    def find(number: int) -> int:
+        while parent[number] != number:
+            parent[number] = parent[parent[number]]
+            number = parent[number]
+        return number
+
+    def union(a: int, b: int) -> None:
+        a, b = find(a), find(b)
+        if a != b:
+            parent[b] = a
+
+    ordered = sorted(enumerate(moments), key=lambda item: item[1][0]["taken_at"])
+    active: list[tuple[int, list[sqlite3.Row]]] = []
+    for number, members in ordered:
+        started = datetime.fromisoformat(members[0]["taken_at"])
+        active = [(i, other) for i, other in active if (
+            started - datetime.fromisoformat(other[-1]["taken_at"])
+        ).total_seconds() <= cfg.cross_camera_gap_seconds]
+        cameras = {m["camera"] or "" for m in members}
+        names = set().union(*(people.get(m["sha256"], set()) for m in members))
+        for other_number, other in active:
+            other_cameras = {m["camera"] or "" for m in other}
+            if cameras == other_cameras or cameras.intersection(other_cameras):
+                continue
+            other_names = set().union(*(people.get(m["sha256"], set()) for m in other))
+            if not names.intersection(other_names):
+                continue
+            distance = min(
+                hashes[a["sha256"]] - hashes[b["sha256"]] for a in members for b in other
+            )
+            if distance <= cfg.cross_camera_phash_threshold:
+                union(number, other_number)
+        active.append((number, members))
+    merged: dict[int, list[sqlite3.Row]] = defaultdict(list)
+    for number, members in enumerate(moments):
+        merged[find(number)].extend(members)
+    return [sorted(members, key=lambda r: (r["taken_at"], r["sha256"])) for members in merged.values()]
+
+
 def score(cfg: Config, conn: sqlite3.Connection, moments: set[str] | None = None) -> None:
     """Score each photo relative to its moment and mark the best (a user pick always wins; a
     favorite is preferred next, over the automatic score-based pick). `moments` limits this to
@@ -312,6 +362,12 @@ def score(cfg: Config, conn: sqlite3.Connection, moments: set[str] | None = None
                 parts.append("subject is in focus")
             if composition(m) >= 0.8:
                 parts.append("faces are safely framed")
+            if m["saliency"] is not None and m["saliency"] >= 0.8:
+                parts.append("strong subject placement")
+            if m["edge_truncation"] is not None and m["edge_truncation"] <= 0.01:
+                parts.append("subject is clear of the frame edges")
+            if m["horizon_tilt"] is not None and m["horizon_tilt"] <= 1:
+                parts.append("level framing")
             if personal_weight and personal.get(m["sha256"], 0.0) > 0:
                 parts.append("matches your review preferences")
             if face_people.get(m["sha256"]) and important_people and (

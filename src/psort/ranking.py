@@ -17,10 +17,13 @@ FEATURES = (
     "composition",
     "face quality",
     "known-person history",
+    "saliency",
+    "edge safety",
+    "horizon level",
 )
 MIN_PAIRS = 8
 PURPOSE = "moment"
-MODEL_VERSION = 2
+MODEL_VERSION = 3
 RECOMMENDATION_KINDS = ("favorite", "top")
 RECOMMENDATION_MIN = 12
 
@@ -95,6 +98,9 @@ def feature_rows(conn: sqlite3.Connection, moments: set[str] | None = None) -> d
                 r["face_quality"] if r["face_quality"] is not None else 0.0,
                 (sum(person_history.get(person, 0.0) for person in photo_people.get(r["sha256"], []))
                  / len(photo_people[r["sha256"]]) if photo_people.get(r["sha256"]) else 0.0),
+                r["saliency"] if r["saliency"] is not None else 0.5,
+                1 - min(1.0, (r["edge_truncation"] or 0.0) * 8),
+                1 - min(1.0, (r["horizon_tilt"] or 0.0) / 10),
             ], dtype=float)
     return result
 
@@ -202,7 +208,8 @@ def _global_features(conn: sqlite3.Connection) -> dict[str, np.ndarray]:
                       WHERE f.ignored = 0 AND f.person_id IS NOT NULL GROUP BY f.person_id
                     ) h JOIN faces current ON current.person_id = h.person_id
                     WHERE current.sha256 = p.sha256 AND current.ignored = 0
-                  ), 0) AS person_history
+                  ), 0) AS person_history,
+                  p.saliency, p.edge_truncation, p.horizon_tilt
            FROM photos p WHERE p.duplicate_of IS NULL"""
     ).fetchall()
     features = {
@@ -216,6 +223,9 @@ def _global_features(conn: sqlite3.Connection) -> dict[str, np.ndarray]:
             r["composition"] if r["composition"] is not None else 0.5,
             r["face_quality"] if r["face_quality"] is not None else 0.0,
             r["person_history"],
+            r["saliency"] if r["saliency"] is not None else 0.5,
+            1 - min(1.0, (r["edge_truncation"] or 0.0) * 8),
+            1 - min(1.0, (r["horizon_tilt"] or 0.0) / 10),
         ], dtype=float)
         for r in rows
     }

@@ -424,11 +424,12 @@ def add_photo(conn, sha: str, ext: str, a, taken: datetime, source: str, screens
     conn.execute(
         """INSERT INTO photos (sha256, ext, taken_at, tz_offset, date_source, camera, width, height,
                is_screenshot, phash, sharpness, exposure, faces, face_sharpness, subject_sharpness,
-               composition, face_quality)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               composition, face_quality, saliency, edge_truncation, horizon_tilt)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (sha, normalize_ext(ext), taken.isoformat(), a.exif_offset, source, a.camera, a.width,
          a.height, int(screenshot), a.phash, a.sharpness, a.exposure, a.faces, a.face_sharpness,
-         a.subject_sharpness, a.composition, a.face_quality),
+         a.subject_sharpness, a.composition, a.face_quality, a.saliency, a.edge_truncation,
+         a.horizon_tilt),
     )
 
 
@@ -499,11 +500,11 @@ def _ingest_rich(cfg, conn, path, rel, st, sibling_names: dict[str, str], detect
         conn.execute(
             """INSERT INTO photos (sha256, ext, taken_at, tz_offset, date_source, camera, width, height,
                    is_screenshot, phash, sharpness, exposure, faces, face_sharpness, subject_sharpness,
-                   composition, face_quality)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   composition, face_quality, saliency, edge_truncation, horizon_tilt)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (frame_sha, ".jpg", taken.isoformat(), a.exif_offset, source, a.camera, a.width, a.height, 0,
              a.phash, a.sharpness, a.exposure, a.faces, a.face_sharpness, a.subject_sharpness,
-             a.composition, a.face_quality),
+             a.composition, a.face_quality, a.saliency, a.edge_truncation, a.horizon_tilt),
         )
         stats.rich_frames += 1
     _record_source(conn, rel, st, "rich", "Rich Capture package (kept beside its photo; frames added)", sha)

@@ -1,10 +1,13 @@
 import sqlite3
 from datetime import date
 
+import numpy as np
+
 from psort.config import Config, load
 from psort.db import connect
 from psort.guided import annual_offset, queue
 from psort.moments import cluster, score
+from psort.imaging import visual_composition
 from psort.ranking import recommendation_summary, summary, train, train_recommendation
 from psort.review import create_app
 from psort.suggestions import refresh
@@ -43,6 +46,47 @@ def test_folder_dated_bursts_are_grouped_but_different_scenes_stay_apart(tmp_pat
     conn.commit()
 
     cluster(Config(inbox=tmp_path, library=tmp_path / "library", outbox=tmp_path / "outbox"), conn)
+
+    moments = {r["sha256"]: r["moment_id"] for r in conn.execute("SELECT sha256, moment_id FROM photos")}
+    assert moments["a"] == moments["b"]
+    assert moments["b"] != moments["c"]
+
+
+def test_visual_composition_rewards_subject_margin_and_penalizes_edge_cuts():
+    centered = np.zeros((300, 400), dtype=np.uint8)
+    centered[100:200, 165:235] = 220
+    edge = np.zeros((300, 400), dtype=np.uint8)
+    edge[:, :20] = 220
+    central_score, central_saliency, central_cut, _ = visual_composition(centered)
+    edge_score, edge_saliency, edge_cut, _ = visual_composition(edge)
+
+    assert 0 <= central_score <= 1 and central_saliency >= edge_saliency
+    assert central_cut <= edge_cut
+    assert central_score > edge_score
+
+
+def test_cross_camera_moments_require_close_content_and_shared_person(tmp_path):
+    conn = connect(tmp_path / "state.db")
+    for sha, camera, person, when in (
+        ("a", "camera-a", 1, "2026-01-01T10:00:00"),
+        ("b", "camera-b", 1, "2026-01-01T10:00:01"),
+        ("c", "camera-c", 2, "2026-01-01T10:00:02"),
+    ):
+        conn.execute(
+            """INSERT INTO photos
+               (sha256, ext, taken_at, date_source, camera, width, height, phash, sharpness, exposure)
+               VALUES (?, '.jpg', ?, 'exif', ?, 1000, 800, '0000000000000000', 100, .8)""",
+            (sha, when, camera),
+        )
+        conn.execute(
+            "INSERT INTO faces (sha256, x, y, w, h, confidence, embedding, person_id) "
+            "VALUES (?, .1, .1, .1, .1, .9, X'00', ?)",
+            (sha, person),
+        )
+    conn.commit()
+
+    cluster(Config(inbox=tmp_path, library=tmp_path / "library", outbox=tmp_path / "outbox",
+                   cross_camera_gap_seconds=3, cross_camera_phash_threshold=1), conn)
 
     moments = {r["sha256"]: r["moment_id"] for r in conn.execute("SELECT sha256, moment_id FROM photos")}
     assert moments["a"] == moments["b"]
@@ -187,6 +231,24 @@ def test_guided_review_walks_to_next_day(psort, tmp_path):
     assert ui.get("/guided/start?today=2026-07-03").status_code == 302
     day = ui.get("/folder/2026/2026-07-03?guided=1&today=2026-07-03")
     assert "Finish &amp; continue" in day.get_data(as_text=True)
+
+
+def test_reanalyze_quality_backfills_existing_photos(psort, tmp_path):
+    psort("run")
+    conn = connect(tmp_path / "state/psort.db")
+    conn.execute(
+        "UPDATE photos SET saliency = NULL, edge_truncation = NULL, horizon_tilt = NULL"
+    )
+    conn.commit()
+
+    psort("reanalyze-quality")
+
+    conn = connect(tmp_path / "state/psort.db")
+    count = conn.execute(
+        """SELECT COUNT(*) FROM photos
+           WHERE saliency IS NOT NULL AND edge_truncation IS NOT NULL AND horizon_tilt IS NOT NULL"""
+    ).fetchone()[0]
+    assert count == conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0]
 
 
 def test_favorite_model_learns_from_accepted_and_dismissed_suggestions(tmp_path):

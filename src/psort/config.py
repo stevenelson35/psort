@@ -39,6 +39,8 @@ class Config:
     settle_seconds: float = 120.0  # files changed more recently than this are still arriving
     burst_gap_seconds: float = 10.0
     phash_threshold: int = 10
+    cross_camera_gap_seconds: float = 3.0
+    cross_camera_phash_threshold: int = 6
     close_call_margin: float = 0.05
     duplicate_gap_seconds: float = 1.0
     duplicate_phash_threshold: int = 2
@@ -160,6 +162,8 @@ def load(path: Path) -> Config:
             burst_gap_seconds=float(cluster.get("burst_gap_seconds", 10.0)),
             settle_seconds=float(inbox_opts.get("settle_seconds", 120.0)),
             phash_threshold=int(cluster.get("phash_threshold", 10)),
+            cross_camera_gap_seconds=float(cluster.get("cross_camera_gap_seconds", 3.0)),
+            cross_camera_phash_threshold=int(cluster.get("cross_camera_phash_threshold", 6)),
             close_call_margin=float(cluster.get("close_call_margin", 0.05)),
             duplicate_gap_seconds=float(cluster.get("duplicate_gap_seconds", 1.0)),
             duplicate_phash_threshold=int(cluster.get("duplicate_phash_threshold", 2)),
@@ -206,6 +210,10 @@ settle_seconds = 120
 burst_gap_seconds = 10
 # Perceptual-hash Hamming distance out of 64 bits; lower = stricter.
 phash_threshold = 10
+# A different camera can join a moment only when shots are very close in time and content, and
+# share an identified person.
+cross_camera_gap_seconds = 3
+cross_camera_phash_threshold = 6
 # Flag a moment for review when the runner-up scores within this fraction of the best.
 close_call_margin = 0.05
 # Visual duplicates (the same picture saved twice) must be this close in time and look.

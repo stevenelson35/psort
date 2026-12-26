@@ -19,7 +19,7 @@ from scipy.sparse.csgraph import connected_components
 
 from .config import Config
 from .events import slugify
-from .imaging import FaceDetector, _face_metrics, load_small, _sharpness
+from .imaging import FaceDetector, _face_metrics, load_small, visual_composition, _sharpness
 
 MIN_FACE_PX = 32  # at analysis size; smaller faces are too blurry to recognize reliably
 BLOCK = 1024  # rows per similarity block, to bound memory with many faces
@@ -72,11 +72,20 @@ def scan(cfg: Config, conn: sqlite3.Connection, log: Callable[[str], None] = pri
                      face_sharpness),
                 )
             gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+            visual, saliency, edge_truncation, horizon_tilt = visual_composition(gray)
             if len(rows):
                 subject, composition, confidence = _face_metrics(gray, rows)
                 conn.execute(
-                    "UPDATE photos SET subject_sharpness = ?, composition = ?, face_quality = ? WHERE sha256 = ?",
-                    (subject, composition, confidence, photo["sha256"]),
+                    """UPDATE photos SET subject_sharpness = ?, composition = ?, face_quality = ?,
+                       saliency = ?, edge_truncation = ?, horizon_tilt = ? WHERE sha256 = ?""",
+                    (subject, 0.6 * composition + 0.4 * visual, confidence, saliency,
+                     edge_truncation, horizon_tilt, photo["sha256"]),
+                )
+            else:
+                conn.execute(
+                    """UPDATE photos SET composition = ?, saliency = ?, edge_truncation = ?,
+                       horizon_tilt = ? WHERE sha256 = ?""",
+                    (visual, saliency, edge_truncation, horizon_tilt, photo["sha256"]),
                 )
             conn.execute("UPDATE photos SET faces_scanned = 1 WHERE sha256 = ?", (photo["sha256"],))
         if n % 50 == 0:

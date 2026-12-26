@@ -287,7 +287,8 @@ def create_app(cfg: Config, config_path: Path | None = None) -> Flask:
     def moment(moment_id):
         shots = db().execute(
             f"""SELECT {CARD_COLUMNS}, p.sharpness, p.exposure, p.faces, p.score, p.user_best, p.taken_at,
-                       p.face_quality, p.subject_sharpness, p.composition, p.score_reasons,
+                       p.face_quality, p.subject_sharpness, p.composition, p.saliency,
+                       p.edge_truncation, p.horizon_tilt, p.score_reasons,
                        p.date_source, p.camera
                 FROM photos p WHERE p.moment_id = ? ORDER BY p.is_best DESC, p.score DESC""",
             (moment_id,),

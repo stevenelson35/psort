@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS photos (
     subject_sharpness REAL,                -- sharpness in important face/subject regions
     composition    REAL,                   -- framing, face margins and placement (0..1)
     face_quality   REAL,                   -- weakest detected face, combining confidence and focus
+    saliency       REAL,                   -- visual subject placement (0..1)
+    edge_truncation REAL,                  -- strong subject edges cut by the frame (lower is better)
+    horizon_tilt   REAL,                   -- absolute detected horizon tilt in degrees
     moment_id      TEXT,                   -- sha256 of the moment's earliest photo
     score          REAL,
     score_reasons  TEXT,                   -- plain-language explanation of the automatic ranking
@@ -288,6 +291,9 @@ _ADDED_COLUMNS = [
     ("photos", "subject_sharpness", "REAL"),
     ("photos", "composition", "REAL"),
     ("photos", "face_quality", "REAL"),
+    ("photos", "saliency", "REAL"),
+    ("photos", "edge_truncation", "REAL"),
+    ("photos", "horizon_tilt", "REAL"),
     ("photos", "score_reasons", "TEXT"),
     ("tray", "position", "INTEGER NOT NULL DEFAULT 0"),
     ("faces", "ignored", "INTEGER NOT NULL DEFAULT 0"),
