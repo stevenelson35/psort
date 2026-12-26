@@ -37,6 +37,7 @@ The user's actual locations are set in `~/.config/psort/psort.toml`:
 | **State** | `~/.local/share/psort/` (inside WSL) | Yes | SQLite database, thumbnail and poster caches, face models |
 
 - **The state database lives inside WSL.** SQLite locks unreliably on Windows drives mounted in WSL, and the WSL filesystem is much faster. After changes, psort writes a JSON copy of the state to `<library>/.psort/manifest.json`, so the library documents itself. Face embeddings are deliberately excluded (§5.7).
+- **The state database lives inside WSL.** SQLite locks unreliably on Windows drives mounted in WSL, and the WSL filesystem is much faster. After changes, psort writes a JSON copy of the state to `<library>/.psort/manifest.json`, so the library documents itself. Face embeddings and semantic fingerprints are deliberately excluded (§5.7).
 - **Moving an input directory:** move it, then edit its entry in `paths.inboxes` without changing its position. Source records are relative to their ordered root, and library records are relative to each output root. Don't re-run `psort init` for this; `init --force` rewrites the config.
 - **Inbox order is part of the data.** Source keys record an inbox's *position* (root 0 unprefixed, later roots `_psort_inbox_N/`). So never delete an entry from `paths.inboxes` or reorder them; change only the path in an entry (`psort relocate`).
 - **A missing inbox is skipped, not fatal.** If an entry's directory is gone (drive unplugged, folder deleted), `run`/`ingest`/`verify` warn `Inbox N not found, skipped` and carry on with the others. Its entry keeps its position, so later inboxes keep their keys. Nothing is forgotten, re-keyed or removed from the library because a source is absent (records are only dropped when a *present* file changes content); photos already in the library never need the inbox again. `run` stops only if **no** inbox exists. If a photo's library copy is also gone and its source is in the missing inbox, `curate` reports it as missing rather than guessing. Reordering the list would re-key sources, but photos are content-addressed (SHA-256) and every copy is hash-verified, so nothing is duplicated, lost or mixed up; the old keys are just stale until you restore the order.
@@ -117,6 +118,7 @@ input directories ─[1 scan]─► state DB ─[2 group moments]─► ─[3 sc
 - A **moment** is a burst of near-identical shots from one camera. Consecutive photos join when they're taken within `burst_gap_seconds` (10) of each other **and** their perceptual hashes are within `phash_threshold` (10 of 64 bits). A candidate must agree with both the nearest and median member of the current moment, preventing long A~B~C chains from joining scenes whose endpoints are different.
 - Photos dated only to a known folder or user-set day can also form visual moments. They are grouped conservatively by pHash within that day and camera, using the same median-member rule. Guesses based only on mtime or a month remain separate.
 - A separate-camera moment may be merged only when shots are within `cross_camera_gap_seconds` (3), pHash distance is at most `cross_camera_phash_threshold` (6), and the two candidates share at least one identified person. This supports synchronized phone/DSLR coverage without merging unrelated cameras merely because timestamps are close.
+- A same-camera burst beyond 10 seconds can still join within `semantic_gap_seconds` (30) when its sparse MobileNetV2 semantic fingerprint has similarity at least `semantic_threshold` (0.94). This is deliberately stricter than the primary 10-second/pHash rule.
 - **Moment ID** = the content hash of its earliest photo, which stays stable as later batches add photos.
 - **Manual groups:** best-shot selections on a day page can combine separate moments (**Combine selected moments**); selected shots on a moment page can be split out into a new moment (**Move selected to a new moment**). Per-photo overrides are stored in `moment_overrides` and reapplied after every automatic cluster pass, so these edits survive `psort run`.
 
@@ -136,6 +138,11 @@ Scores are compared only **within a moment**. Weights live in `[weights]`:
 | Saliency | Explainable visual subject placement, included in composition |
 | Edge safety | Penalizes strong subject lines cut at a frame edge |
 | Horizon level | Penalizes a detected horizontal line tilted more than a few degrees |
+| Smile (0.08) | The minimum happy-expression probability among detected faces |
+| Expression confidence (0.02) | The weakest top-class confidence from the expression model |
+
+- Progressive Teacher facial-expression recognition is an optional Apache-2.0 OpenCV Zoo model (88.27% on RAF-DB). It labels seven expressions and stores each face's top-label confidence plus happy/smile probability. It does **not** claim eye-open or blink detection.
+- MobileNetV2 is an optional Apache-2.0 OpenCV Zoo model (69.44% ImageNet top-1 / 89.23% top-5). psort stores only its 32 strongest normalized class probabilities as a 128-byte sparse semantic fingerprint. The fingerprint stays in the private SQLite database and is omitted from `manifest.json`.
 
 - Per-person face coverage is folded into the faces signal: if people are identified in a moment, a frame is rewarded for including all of them instead of simply containing the most faces.
 - Each score stores a plain-language explanation (`score_reasons`) for the moment page. Suggestions use these reasons rather than presenting a single unexplained probability.
@@ -428,14 +435,15 @@ Run with `uv run psort …` from the repo.
 - **2026-12-26:** best-shot ranking gained subject focus, person coverage, composition and explainable reasons; uncertain folder/user-day photos group conservatively; a non-destructive Suggestions queue recommends day thumbnails, favorites and top picks. A local pairwise model learns from confirmed best/favorite choices with chronological holdout validation, and Guided review prioritizes unreviewed dates near today and upcoming calendar anniversaries across past years.
 - **2026-12-26 (later):** separate favorite and top-pick recommendation classifiers learn from real picks, accepted suggestions and dismissals. They remain disabled until balanced chronological validation is above chance and contribute only a bounded share to suggestion confidence.
 - **2026-12-26 (visual phase):** model-free saliency, frame-edge and horizon metrics augment composition without external services or new model downloads. Existing library photos can be backfilled with `reanalyze-quality`. Cross-camera clustering now requires a shared identified person, very close time and close pHash.
+- **2026-12-26 (semantic phase):** optional checksum-verified local Progressive Teacher and MobileNetV2 ONNX models add smile/expression scoring and sparse semantic clustering. No cloud API is used. Eye-open detection remains deferred.
 
 ### Backlog and ideas (not built)
 - **Faster review, next steps** (scoped clicks, in-place day page, shift+click, drag-to-combine and Undo are done, §6): keyboard shortcuts (f/t/x/c), and Undo for split and delete. Opening a day page still takes ~0.5–0.7 s on the big library because `folders()` scans every photo to build the day navigation; cache or narrow that.
 - **Big time-less days:** folder/user-day photos now group by perceptual hash, but very large day pages still need paging.
 - **People filter** on day pages and in search, beyond Favorites. Optionally, favor shots where family faces are sharp.
-- **Eyes-open / smile** scoring, using a model that emits validated expression/eye labels rather than inferring them from YuNet's point landmarks.
+- **Eyes-open** scoring, once a validated local blink/eye-open model is selected. Smile classification is now implemented with Progressive Teacher; it is separate from eye-open detection.
 - **Personal rank learning:** best-shot, favorite and top-pick models are built locally with chronological holdout validation. Next: incorporate a validated eye/smile model and semantic image embeddings behind opt-in model versions.
-- **Richer clustering:** cross-camera person/pHash clustering is built. Next is a validated semantic-image embedding for longer-gap or visually transformed merges.
+- **Richer clustering:** cross-camera person/pHash and longer-gap semantic clustering are built. A future CLIP-like model could improve transformed or visually indirect scene similarity beyond ImageNet classification semantics.
 - **`psort prune`:** delete `_alternates`/`_duplicates` after review, with a preview.
 - **`rebuild-state`:** rebuild the DB from `library/.psort/manifest.json`. Face embeddings aren't in the manifest, so faces would need re-scanning.
 - **Delete for videos** (the trash currently covers photos and their companions only).
@@ -473,6 +481,7 @@ Run with `uv run psort …` from the repo.
 | `suggestions.py` | Non-destructive recommendation scoring and review queue |
 | `ranking.py` | Local explainable pairwise best-shot learning and holdout validation |
 | `guided.py` | Annual-date priority queue for guided review |
+| `models.py` | Checksum-pinned local expression and semantic ONNX inference wrappers |
 | `review/` | Flask app (`__init__.py`), Jinja templates, `static/style.css` |
 
 ### Data model (SQLite, `~/.local/share/psort/psort.db`)

@@ -69,6 +69,7 @@
                   {% else %}
                     <span class="muted">Unidentified</span>
                   {% endif %}
+                  {% if f.expression %}<span class="muted">{{ f.expression }} ({{ (100 * f.expression_confidence)|round|int }}% model confidence{% if f.expression == 'happy' %}; smile score {{ "%.2f"|format(f.smile) }}{% endif %})</span>{% endif %}
                   {% if not f.ignored %}
                     {{ post(url_for('faces_ignore'), "Ignore face", fields={"face": f.id}) }}
                   {% endif %}

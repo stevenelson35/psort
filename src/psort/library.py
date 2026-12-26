@@ -459,11 +459,12 @@ def write_manifest(cfg: Config, conn: sqlite3.Connection) -> Path:
     for r in conn.execute("SELECT sha256, tag FROM tags ORDER BY tag"):
         tags.setdefault(r["sha256"], []).append(r["tag"])
     favorites = {r["sha256"] for r in conn.execute("SELECT sha256 FROM favorites")}
-    photos = [
-        {**dict(r), "people": people.get(r["sha256"], []), "tags": tags.get(r["sha256"], []),
-         "favorite": r["sha256"] in favorites}
-        for r in conn.execute("SELECT * FROM photos ORDER BY taken_at, name")
-    ]
+    photos = []
+    for r in conn.execute("SELECT * FROM photos ORDER BY taken_at, name"):
+        data = dict(r)
+        data.pop("semantic", None)  # local semantic fingerprints stay in the private state DB
+        photos.append({**data, "people": people.get(r["sha256"], []), "tags": tags.get(r["sha256"], []),
+                       "favorite": r["sha256"] in favorites})
     events = [dict(r) for r in named_ranges(conn)]
     sources = [dict(r) for r in conn.execute("SELECT path, sha256 FROM sources WHERE status = 'image' ORDER BY path")]
     out = cfg.library / ".psort" / "manifest.json"

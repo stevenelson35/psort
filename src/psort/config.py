@@ -13,6 +13,12 @@ FACE_MODEL_NAME = "face_detection_yunet_2023mar.onnx"
 FACE_MODEL_URL = _ZOO + "face_detection_yunet/" + FACE_MODEL_NAME
 SFACE_MODEL_NAME = "face_recognition_sface_2021dec.onnx"
 SFACE_MODEL_URL = _ZOO + "face_recognition_sface/" + SFACE_MODEL_NAME
+EXPRESSION_MODEL_NAME = "facial_expression_recognition_mobilefacenet_2022july.onnx"
+EXPRESSION_MODEL_URL = _ZOO + "facial_expression_recognition/" + EXPRESSION_MODEL_NAME
+EXPRESSION_MODEL_SHA256 = "4f61307602fc089ce20488a31d4e4614e3c9753a7d6c41578c854858b183e1a9"
+SEMANTIC_MODEL_NAME = "image_classification_mobilenetv2_2022apr.onnx"
+SEMANTIC_MODEL_URL = _ZOO + "image_classification_mobilenet/" + SEMANTIC_MODEL_NAME
+SEMANTIC_MODEL_SHA256 = "c0c3f76d93fa3fd6580652a45618618a220fced18babf65774ed169de0432ad5"
 
 
 @dataclass
@@ -24,6 +30,8 @@ class Weights:
     resolution: float = 0.05
     subject_sharpness: float = 0.1
     composition: float = 0.1
+    smile: float = 0.08
+    expression: float = 0.02
 
 
 @dataclass
@@ -41,6 +49,8 @@ class Config:
     phash_threshold: int = 10
     cross_camera_gap_seconds: float = 3.0
     cross_camera_phash_threshold: int = 6
+    semantic_gap_seconds: float = 30.0
+    semantic_threshold: float = 0.94
     close_call_margin: float = 0.05
     duplicate_gap_seconds: float = 1.0
     duplicate_phash_threshold: int = 2
@@ -83,8 +93,21 @@ class Config:
         return self.state_dir / "models" / SFACE_MODEL_NAME
 
     @property
+    def expression_model(self) -> Path:
+        return self.state_dir / "models" / EXPRESSION_MODEL_NAME
+
+    @property
+    def semantic_model(self) -> Path:
+        return self.state_dir / "models" / SEMANTIC_MODEL_NAME
+
+    @property
     def models(self) -> list[tuple[Path, str]]:
-        return [(self.face_model, FACE_MODEL_URL), (self.recognition_model, SFACE_MODEL_URL)]
+        return [
+            (self.face_model, FACE_MODEL_URL, None),
+            (self.recognition_model, SFACE_MODEL_URL, None),
+            (self.expression_model, EXPRESSION_MODEL_URL, EXPRESSION_MODEL_SHA256),
+            (self.semantic_model, SEMANTIC_MODEL_URL, SEMANTIC_MODEL_SHA256),
+        ]
 
 
 class ConfigError(Exception):
@@ -164,6 +187,8 @@ def load(path: Path) -> Config:
             phash_threshold=int(cluster.get("phash_threshold", 10)),
             cross_camera_gap_seconds=float(cluster.get("cross_camera_gap_seconds", 3.0)),
             cross_camera_phash_threshold=int(cluster.get("cross_camera_phash_threshold", 6)),
+            semantic_gap_seconds=float(cluster.get("semantic_gap_seconds", 30.0)),
+            semantic_threshold=float(cluster.get("semantic_threshold", 0.94)),
             close_call_margin=float(cluster.get("close_call_margin", 0.05)),
             duplicate_gap_seconds=float(cluster.get("duplicate_gap_seconds", 1.0)),
             duplicate_phash_threshold=int(cluster.get("duplicate_phash_threshold", 2)),
@@ -214,6 +239,9 @@ phash_threshold = 10
 # share an identified person.
 cross_camera_gap_seconds = 3
 cross_camera_phash_threshold = 6
+# Same-camera photos within this interval may still join when their semantic fingerprints match.
+semantic_gap_seconds = 30
+semantic_threshold = 0.94
 # Flag a moment for review when the runner-up scores within this fraction of the best.
 close_call_margin = 0.05
 # Visual duplicates (the same picture saved twice) must be this close in time and look.
@@ -244,5 +272,9 @@ resolution = {w.resolution}
 subject_sharpness = {w.subject_sharpness}
 # Safe margins, face placement and face size make framing part of the best-shot decision.
 composition = {w.composition}
+# Minimum smile and expression confidence across detected faces. These remain zero-weighted when
+# the optional model is absent.
+smile = {w.smile}
+expression = {w.expression}
 """
     )

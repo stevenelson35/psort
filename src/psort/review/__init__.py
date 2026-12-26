@@ -299,7 +299,8 @@ def create_app(cfg: Config, config_path: Path | None = None) -> Flask:
         marks = ",".join("?" * len(shas))
         detected_faces = defaultdict(list)
         for face in db().execute(
-            f"""SELECT f.id, f.sha256, f.label_source, f.similarity, f.ignored, pe.name AS person_name
+            f"""SELECT f.id, f.sha256, f.label_source, f.similarity, f.ignored, f.expression,
+                       f.expression_confidence, f.smile, pe.name AS person_name
                 FROM faces f LEFT JOIN people pe ON pe.id = f.person_id
                 WHERE f.sha256 IN ({marks}) ORDER BY f.id""",
             shas,

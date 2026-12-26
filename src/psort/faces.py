@@ -20,6 +20,7 @@ from scipy.sparse.csgraph import connected_components
 from .config import Config
 from .events import slugify
 from .imaging import FaceDetector, _face_metrics, load_small, visual_composition, _sharpness
+from .models import EXPRESSION_VERSION, SEMANTIC_VERSION, ExpressionModel, SemanticModel
 
 MIN_FACE_PX = 32  # at analysis size; smaller faces are too blurry to recognize reliably
 BLOCK = 1024  # rows per similarity block, to bound memory with many faces
@@ -47,6 +48,8 @@ def scan(cfg: Config, conn: sqlite3.Connection, log: Callable[[str], None] = pri
     rec = Recognizer.load(cfg)
     if rec is None:
         return None
+    expression = ExpressionModel.load(cfg.expression_model)
+    semantic = SemanticModel.load(cfg.semantic_model)
     todo = conn.execute(
         "SELECT sha256, library_path FROM photos WHERE faces_scanned = 0 AND library_path IS NOT NULL"
     ).fetchall()
@@ -59,6 +62,7 @@ def scan(cfg: Config, conn: sqlite3.Connection, log: Callable[[str], None] = pri
             bgr = cv2.cvtColor(np.asarray(small), cv2.COLOR_RGB2BGR)
             h, w = bgr.shape[:2]
             rows = rec.detector.detect_rows(bgr)
+            smile_values, expression_confidences = [], []
             for row in rows:
                 x, y, fw, fh = (float(v) for v in row[:4])
                 if min(fw, fh) < MIN_FACE_PX:
@@ -66,10 +70,21 @@ def scan(cfg: Config, conn: sqlite3.Connection, log: Callable[[str], None] = pri
                 x0, y0 = max(int(x), 0), max(int(y), 0)
                 crop = bgr[y0:int(y + fh), x0:int(x + fw)]
                 face_sharpness = _sharpness(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)) if crop.size else 0.0
+                expression_name = expression_confidence = smile = None
+                if expression is not None:
+                    try:
+                        expression_name, expression_confidence, smile = expression.infer(bgr, row)
+                    except ValueError:
+                        pass
+                    if smile is not None:
+                        smile_values.append(smile)
+                        expression_confidences.append(expression_confidence)
                 conn.execute(
-                    "INSERT INTO faces (sha256, x, y, w, h, confidence, embedding, sharpness) VALUES (?,?,?,?,?,?,?,?)",
+                    """INSERT INTO faces
+                       (sha256, x, y, w, h, confidence, embedding, sharpness, expression,
+                        expression_confidence, smile) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                     (photo["sha256"], x / w, y / h, fw / w, fh / h, float(row[14]), rec.embed(bgr, row).tobytes(),
-                     face_sharpness),
+                     face_sharpness, expression_name, expression_confidence, smile),
                 )
             gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
             visual, saliency, edge_truncation, horizon_tilt = visual_composition(gray)
@@ -87,6 +102,14 @@ def scan(cfg: Config, conn: sqlite3.Connection, log: Callable[[str], None] = pri
                        horizon_tilt = ? WHERE sha256 = ?""",
                     (visual, saliency, edge_truncation, horizon_tilt, photo["sha256"]),
                 )
+            semantic_blob = semantic.infer(np.asarray(small)) if semantic is not None else None
+            conn.execute(
+                """UPDATE photos SET smile = ?, expression_confidence = ?, semantic = ?,
+                   semantic_version = ? WHERE sha256 = ?""",
+                (min(smile_values) if smile_values else None,
+                 min(expression_confidences) if expression_confidences else None,
+                 semantic_blob, SEMANTIC_VERSION if semantic_blob else None, photo["sha256"]),
+            )
             conn.execute("UPDATE photos SET faces_scanned = 1 WHERE sha256 = ?", (photo["sha256"],))
         if n % 50 == 0:
             conn.commit()
@@ -94,6 +117,55 @@ def scan(cfg: Config, conn: sqlite3.Connection, log: Callable[[str], None] = pri
                 log(f"  …{n}/{len(todo)} photos scanned for faces")
     conn.commit()
     return len(todo)
+
+
+def rescan_optional_models(cfg: Config, conn: sqlite3.Connection,
+                           log: Callable[[str], None] = print) -> int:
+    """Backfill expression and semantic features without repeating face identity embedding."""
+    expression = ExpressionModel.load(cfg.expression_model)
+    semantic = SemanticModel.load(cfg.semantic_model)
+    if expression is None and semantic is None:
+        return 0
+    detector = FaceDetector.load(cfg.face_model)
+    rows = conn.execute(
+        "SELECT sha256, library_path FROM photos WHERE library_path IS NOT NULL ORDER BY taken_at"
+    ).fetchall()
+    for number, photo in enumerate(rows, 1):
+        path = cfg.library / photo["library_path"]
+        if not path.exists():
+            continue
+        small, _, _, _ = load_small(path)
+        rgb = np.asarray(small)
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        smiles, confidences = [], []
+        if expression is not None and detector is not None:
+            for row in detector.detect_rows(bgr):
+                try:
+                    expression_name, confidence, smile = expression.infer(bgr, row)
+                except ValueError:
+                    continue
+                smiles.append(smile)
+                confidences.append(confidence)
+                x, y, w, h = (float(v) for v in row[:4])
+                conn.execute(
+                    """UPDATE faces SET expression = ?, expression_confidence = ?, smile = ?
+                       WHERE sha256 = ? AND ABS(x - ?) < .001 AND ABS(y - ?) < .001""",
+                    (expression_name, confidence, smile, photo["sha256"], x / bgr.shape[1], y / bgr.shape[0]),
+                )
+        semantic_blob = semantic.infer(rgb) if semantic is not None else None
+        conn.execute(
+            """UPDATE photos SET smile = COALESCE(?, smile),
+               expression_confidence = COALESCE(?, expression_confidence),
+               semantic = COALESCE(?, semantic), semantic_version = COALESCE(?, semantic_version)
+               WHERE sha256 = ?""",
+            (min(smiles) if smiles else None, min(confidences) if confidences else None,
+             semantic_blob, SEMANTIC_VERSION if semantic_blob else None, photo["sha256"]),
+        )
+        if number % 100 == 0:
+            conn.commit()
+            log(f"  …{number:,}/{len(rows):,} photos analyzed with optional models")
+    conn.commit()
+    return len(rows)
 
 
 def _similarities(a: np.ndarray, b: np.ndarray):

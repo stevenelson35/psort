@@ -1,4 +1,5 @@
 import sqlite3
+import json
 from datetime import date
 
 import numpy as np
@@ -8,6 +9,8 @@ from psort.db import connect
 from psort.guided import annual_offset, queue
 from psort.moments import cluster, score
 from psort.imaging import visual_composition
+from psort.models import semantic_similarity
+from psort.library import write_manifest
 from psort.ranking import recommendation_summary, summary, train, train_recommendation
 from psort.review import create_app
 from psort.suggestions import refresh
@@ -65,6 +68,33 @@ def test_visual_composition_rewards_subject_margin_and_penalizes_edge_cuts():
     assert central_score > edge_score
 
 
+def test_semantic_fingerprints_compare_sparse_class_probabilities():
+    a_indexes = np.asarray([1, 2, 3], dtype=np.uint16)
+    a_values = np.asarray([.8, .5, .3], dtype=np.float16)
+    b_indexes = np.asarray([1, 4, 5], dtype=np.uint16)
+    b_values = np.asarray([.8, .5, .3], dtype=np.float16)
+    a = (a_indexes.astype("<u2").tobytes().ljust(64, b"\0") +
+         a_values.astype("<f2").tobytes().ljust(64, b"\0"))
+    b = (b_indexes.astype("<u2").tobytes().ljust(64, b"\0") +
+         b_values.astype("<f2").tobytes().ljust(64, b"\0"))
+    assert semantic_similarity(a, a) > .9
+    assert semantic_similarity(a, b) > .5
+    assert semantic_similarity(a, b) < semantic_similarity(a, a)
+
+
+def test_semantic_fingerprints_never_enter_library_manifest(psort, tmp_path):
+    psort("run")
+    cfg = load(tmp_path / "psort.toml")
+    conn = connect(cfg.db_path)
+    conn.execute("UPDATE photos SET semantic = X'0102' WHERE sha256 = (SELECT sha256 FROM photos LIMIT 1)")
+    conn.commit()
+
+    write_manifest(cfg, conn)
+
+    manifest = json.loads((cfg.library / ".psort/manifest.json").read_text())
+    assert all("semantic" not in photo for photo in manifest["photos"])
+
+
 def test_cross_camera_moments_require_close_content_and_shared_person(tmp_path):
     conn = connect(tmp_path / "state.db")
     for sha, camera, person, when in (
@@ -91,6 +121,31 @@ def test_cross_camera_moments_require_close_content_and_shared_person(tmp_path):
     moments = {r["sha256"]: r["moment_id"] for r in conn.execute("SELECT sha256, moment_id FROM photos")}
     assert moments["a"] == moments["b"]
     assert moments["b"] != moments["c"]
+
+
+def test_semantic_similarity_extends_same_camera_burst_conservatively(tmp_path):
+    conn = connect(tmp_path / "state.db")
+    indexes = np.asarray([42], dtype=np.uint16)
+    values = np.asarray([1.0], dtype=np.float16)
+    embedding = indexes.tobytes().ljust(64, b"\0") + values.tobytes().ljust(64, b"\0")
+    for sha, when, phash in (
+        ("a", "2026-01-01T10:00:00", "0000000000000000"),
+        ("b", "2026-01-01T10:00:20", "ffffffffffffffff"),
+    ):
+        conn.execute(
+            """INSERT INTO photos
+               (sha256, ext, taken_at, date_source, camera, width, height, phash, sharpness,
+                exposure, semantic)
+               VALUES (?, '.jpg', ?, 'exif', 'same-camera', 1000, 800, ?, 100, .8, ?)""",
+            (sha, when, phash, embedding),
+        )
+    conn.commit()
+
+    cluster(Config(inbox=tmp_path, library=tmp_path / "library", outbox=tmp_path / "outbox",
+                   burst_gap_seconds=10, semantic_gap_seconds=30, semantic_threshold=.94), conn)
+
+    moments = {r["moment_id"] for r in conn.execute("SELECT moment_id FROM photos")}
+    assert len(moments) == 1
 
 
 def test_existing_face_boxes_backfill_composition_without_reopening_photos(tmp_path):

@@ -31,6 +31,7 @@ from .ingest import ingest
 from .imaging import FaceDetector, analyze
 from .library import curate, verify, write_manifest
 from .moments import cluster, score
+from .imaging import sha256_file
 from .progress import Progress, Stage
 from .winpath import windows_path
 
@@ -71,7 +72,7 @@ def init(
     outbox: Annotated[Path, typer.Option(help="Where exports for blog posts go.")],
     state_dir: Annotated[Path, typer.Option(help="psort's database and models (keep inside WSL).")] = DEFAULT_STATE_DIR,
     videos: Annotated[Path | None, typer.Option(help="Video tree (default: videos/ beside the library).")] = None,
-    face_model: Annotated[bool, typer.Option(help="Download the face detection + recognition models (~39 MB).")] = True,
+    face_model: Annotated[bool, typer.Option(help="Download local face, expression and semantic models (~58 MB).")] = True,
     force: Annotated[bool, typer.Option(help="Overwrite an existing config.")] = False,
 ) -> None:
     """Create psort.toml and the state database."""
@@ -99,7 +100,7 @@ def init(
 
 @app.command("fetch-models")
 def fetch_models() -> None:
-    """Download the face detection and recognition models if missing."""
+    """Download local face, expression and semantic models if missing."""
     cfg, _ = _open()
     _download_models(cfg)
 
@@ -188,17 +189,23 @@ def relocate_cmd() -> None:
 
 
 def _download_models(cfg: Config) -> None:
-    for path, url in cfg.models:
+    for path, url, expected_sha in cfg.models:
         if path.exists():
-            continue
+            if not expected_sha or sha256_file(path) == expected_sha:
+                continue
+            typer.secho(f"Replacing corrupted {path.name}.", fg="yellow")
+            path.unlink()
         path.parent.mkdir(parents=True, exist_ok=True)
         partial = path.with_name(path.name + ".partial")
         try:
             urllib.request.urlretrieve(url, partial)
+            if expected_sha and sha256_file(partial) != expected_sha:
+                partial.unlink(missing_ok=True)
+                raise OSError("download checksum did not match")
             os.replace(partial, path)
             typer.echo(f"Downloaded {path.name}")
         except OSError as e:
-            typer.secho(f"Couldn't download {path.name} ({e}); face features stay off.", fg="yellow")
+            typer.secho(f"Couldn't download {path.name} ({e}); its optional feature stays off.", fg="yellow")
 
 
 @app.command("ingest")
@@ -277,6 +284,8 @@ def reanalyze_quality_cmd() -> None:
             conn.commit()
             typer.echo(f"  …{updated:,} of {len(rows):,} quality metrics updated")
     conn.commit()
+    faces_mod.rescan_optional_models(cfg, conn, log=typer.echo)
+    cluster(cfg, conn)
     score(cfg, conn)
     suggestions_mod.refresh(conn)
     _curate(cfg, conn, dry_run=False)
@@ -393,6 +402,7 @@ def _run_pipeline(cfg: Config, conn: sqlite3.Connection, dry_run: bool, recover:
             p.finish(4)
             # Recognition adds person coverage and per-face sharpness. Re-rank and arrange before
             # recommendations or highlights consume the final best shots.
+            cluster(cfg, conn)
             ranking_mod.train(conn)
             score(cfg, conn)
             _curate(cfg, conn, False, p)
@@ -542,6 +552,8 @@ def status() -> None:
         typer.echo(f"{label + ':':19}{conn.execute(sql).fetchone()[0]}")
     typer.echo(f"{'Face detection:':19}{'on' if cfg.face_model.exists() else 'off (model not downloaded)'}")
     typer.echo(f"{'Face recognition:':19}{'on' if cfg.recognition_model.exists() else 'off (model not downloaded)'}")
+    typer.echo(f"{'Smile/expression:':19}{'on' if cfg.expression_model.exists() else 'off (model not downloaded)'}")
+    typer.echo(f"{'Semantic clustering:':19}{'on' if cfg.semantic_model.exists() else 'off (model not downloaded)'}")
 
 
 @app.command("blog-login")
@@ -909,6 +921,13 @@ def _faces(cfg: Config, conn: sqlite3.Connection, p: "Progress | None" = None) -
         return
     faces_mod.assign(cfg, conn)
     _say(p)(f"Faces: scanned {scanned} new photos")
+    missing = []
+    if not cfg.expression_model.exists():
+        missing.append("smile/expression")
+    if not cfg.semantic_model.exists():
+        missing.append("semantic")
+    if missing:
+        _say(p)("Optional models missing (" + ", ".join(missing) + "); run `psort fetch-models`.")
     write_manifest(cfg, conn)
 
 

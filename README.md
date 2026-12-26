@@ -85,6 +85,11 @@ uv run psort relocate                      # review/edit the paths in psort.toml
 uv run psort publish-browse [--dry-run] [--verify]   # update the browse page: uploads only new favorites (not 🔒 private), removes un-starred/private ones
 ```
 
+`psort fetch-models` also downloads two optional local OpenCV Zoo models: expression recognition for
+smile confidence and MobileNetV2 for sparse semantic fingerprints. Both are Apache-2.0, run entirely
+locally, have pinned SHA-256 checksums, and are omitted from the library manifest. psort does not claim
+or infer eye-open detection from these models.
+
 Photos can be JPEG, HEIC/HEIF, PNG, TIFF, GIF or WebP. Anything psort can't read as an image (including damaged photos) is kept in `unsorted_files/`; `psort recover` (also offered at the end of `psort run`) re-saves what can be read of a damaged image as a new library photo and leaves the original alone.
 
 psort never writes to the inbox, and every inbox file ends up copied somewhere, except OS cache files. Delete a batch yourself once `psort verify` says it's safe.

@@ -20,6 +20,8 @@ FEATURES = (
     "saliency",
     "edge safety",
     "horizon level",
+    "smile",
+    "expression confidence",
 )
 MIN_PAIRS = 8
 PURPOSE = "moment"
@@ -101,6 +103,8 @@ def feature_rows(conn: sqlite3.Connection, moments: set[str] | None = None) -> d
                 r["saliency"] if r["saliency"] is not None else 0.5,
                 1 - min(1.0, (r["edge_truncation"] or 0.0) * 8),
                 1 - min(1.0, (r["horizon_tilt"] or 0.0) / 10),
+                r["smile"] or 0.0,
+                r["expression_confidence"] or 0.0,
             ], dtype=float)
     return result
 
@@ -209,7 +213,7 @@ def _global_features(conn: sqlite3.Connection) -> dict[str, np.ndarray]:
                     ) h JOIN faces current ON current.person_id = h.person_id
                     WHERE current.sha256 = p.sha256 AND current.ignored = 0
                   ), 0) AS person_history,
-                  p.saliency, p.edge_truncation, p.horizon_tilt
+                  p.saliency, p.edge_truncation, p.horizon_tilt, p.smile, p.expression_confidence
            FROM photos p WHERE p.duplicate_of IS NULL"""
     ).fetchall()
     features = {
@@ -226,6 +230,8 @@ def _global_features(conn: sqlite3.Connection) -> dict[str, np.ndarray]:
             r["saliency"] if r["saliency"] is not None else 0.5,
             1 - min(1.0, (r["edge_truncation"] or 0.0) * 8),
             1 - min(1.0, (r["horizon_tilt"] or 0.0) / 10),
+            r["smile"] or 0.0,
+            r["expression_confidence"] or 0.0,
         ], dtype=float)
         for r in rows
     }

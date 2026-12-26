@@ -25,6 +25,10 @@ CREATE TABLE IF NOT EXISTS photos (
     saliency       REAL,                   -- visual subject placement (0..1)
     edge_truncation REAL,                  -- strong subject edges cut by the frame (lower is better)
     horizon_tilt   REAL,                   -- absolute detected horizon tilt in degrees
+    smile          REAL,                   -- minimum happy-expression probability among faces
+    expression_confidence REAL,            -- minimum top-class expression confidence
+    semantic       BLOB,                   -- sparse MobileNetV2 semantic fingerprint
+    semantic_version INTEGER,
     moment_id      TEXT,                   -- sha256 of the moment's earliest photo
     score          REAL,
     score_reasons  TEXT,                   -- plain-language explanation of the automatic ranking
@@ -126,6 +130,9 @@ CREATE TABLE IF NOT EXISTS faces (
     label_source  TEXT,                    -- user | auto
     similarity    REAL,                    -- for auto labels
     sharpness     REAL,                    -- Laplacian sharpness of this face crop
+    expression    TEXT,
+    expression_confidence REAL,
+    smile         REAL,
     cluster       INTEGER,                 -- unnamed-face group: smallest face id in the group
     ignored       INTEGER NOT NULL DEFAULT 0  -- "not a person to identify" (e.g. a stranger): never grouped or shown again
 );
@@ -294,10 +301,17 @@ _ADDED_COLUMNS = [
     ("photos", "saliency", "REAL"),
     ("photos", "edge_truncation", "REAL"),
     ("photos", "horizon_tilt", "REAL"),
+    ("photos", "smile", "REAL"),
+    ("photos", "expression_confidence", "REAL"),
+    ("photos", "semantic", "BLOB"),
+    ("photos", "semantic_version", "INTEGER"),
     ("photos", "score_reasons", "TEXT"),
     ("tray", "position", "INTEGER NOT NULL DEFAULT 0"),
     ("faces", "ignored", "INTEGER NOT NULL DEFAULT 0"),
     ("faces", "sharpness", "REAL"),
+    ("faces", "expression", "TEXT"),
+    ("faces", "expression_confidence", "REAL"),
+    ("faces", "smile", "REAL"),
     ("favorites", "top", "INTEGER NOT NULL DEFAULT 0"),  # a top pick is always a favorite too
     ("reviewed", "photos_sig", "TEXT"),
     ("reviewed", "moments_sig", "TEXT"),

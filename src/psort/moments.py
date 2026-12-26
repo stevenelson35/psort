@@ -12,13 +12,15 @@ import imagehash
 from .config import Config
 from .dates import NO_TIME, sql_in
 from .imaging import face_framing
+from .models import semantic_similarity
 from .ranking import load as load_ranking_model, personal_scores
 
 
 def cluster(cfg: Config, conn: sqlite3.Connection) -> int:
     """Assign moment_id to every photo. Returns the number of moments."""
     rows = conn.execute(
-        "SELECT sha256, taken_at, date_source, camera, phash FROM photos ORDER BY camera, taken_at, sha256"
+        """SELECT sha256, taken_at, date_source, camera, phash, semantic
+           FROM photos ORDER BY camera, taken_at, sha256"""
     ).fetchall()
 
     moments: list[list[sqlite3.Row]] = []
@@ -151,8 +153,15 @@ def mark_duplicates(cfg: Config, conn: sqlite3.Connection, moments: set[str] | N
 
 def _joins(cfg: Config, row, current, hashes) -> bool:
     gap = datetime.fromisoformat(row["taken_at"]) - datetime.fromisoformat(current[-1]["taken_at"])
-    if gap.total_seconds() > cfg.burst_gap_seconds:
-        return False
+    seconds = gap.total_seconds()
+    h = hashes[row["sha256"]]
+    if seconds > cfg.burst_gap_seconds:
+        if seconds > cfg.semantic_gap_seconds:
+            return False
+        similarity = max(
+            semantic_similarity(row["semantic"], member["semantic"]) for member in current
+        )
+        return similarity >= cfg.semantic_threshold
     distances = sorted(hashes[row["sha256"]] - hashes[m["sha256"]] for m in current)
     # Requiring the median member to agree prevents a long A~B~C chain where A and C are really
     # different scenes. The nearest member still permits slight drift within one burst.
@@ -322,6 +331,8 @@ def score(cfg: Config, conn: sqlite3.Connection, moments: set[str] | None = None
             s += w.resolution * ((m["width"] or 0) * (m["height"] or 0)) / max_pixels
             s += w.subject_sharpness * subject_sharpness(m) / max_subject_sharp
             s += w.composition * composition(m)
+            s += w.smile * (m["smile"] or 0.0)
+            s += w.expression * (m["expression_confidence"] or 0.0)
             s += personal_weight * personal.get(m["sha256"], 0.0)
             scores[m["sha256"]] = s
 
@@ -368,6 +379,8 @@ def score(cfg: Config, conn: sqlite3.Connection, moments: set[str] | None = None
                 parts.append("subject is clear of the frame edges")
             if m["horizon_tilt"] is not None and m["horizon_tilt"] <= 1:
                 parts.append("level framing")
+            if m["smile"] is not None and m["smile"] >= 0.5:
+                parts.append("faces appear happy")
             if personal_weight and personal.get(m["sha256"], 0.0) > 0:
                 parts.append("matches your review preferences")
             if face_people.get(m["sha256"]) and important_people and (
